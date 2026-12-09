@@ -275,6 +275,24 @@ class LocalSourceTest {
     }
 
     @Test
+    fun `все лучи без данных дают пометку`() {
+        var n = 0
+        val s = LocalSource(
+            provider = { _, _, _, _ ->
+                n++
+                if (n == 1) mapOf("econom" to first, "comfort" to second)
+                else throw ApiError("routestats 404", 404)
+            },
+            now = { clock },
+            backoff = Backoff(jitterMs = { it }),
+        )
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals(5, n)
+        assertTrue(m.ring.isEmpty())
+        assertEquals("нет данных по лучам", m.error)
+    }
+
+    @Test
     fun `при сбое отдаётся свежий кэш с пометкой ошибки`() {
         val s = source()
         s.measure("c", "u", lat, lon)

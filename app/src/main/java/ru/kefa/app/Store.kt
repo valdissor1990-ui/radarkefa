@@ -7,6 +7,9 @@ import java.util.UUID
 object Store {
     private lateinit var p: SharedPreferences
 
+    // Ключ в памяти на процесс: если keystore не смог зашифровать, регистрация не разваливается.
+    private var memKey: String? = null
+
     fun init(context: Context) {
         p = context.getSharedPreferences("kefa", Context.MODE_PRIVATE)
     }
@@ -20,11 +23,20 @@ object Store {
         set(v) = p.edit().putString("deviceId", v).apply()
 
     var deviceKey: String?
-        // Старые записи лежат открытым текстом: open вернёт null, отдаём как есть.
-        get() = p.getString("deviceKey", null)?.let { Crypto.open(it) ?: it }
-        // При сбое keystore не пишем plaintext: устройство просто перерегистрируется.
+        get() {
+            memKey?.let { return it }
+            val raw = p.getString("deviceKey", null) ?: return null
+            Crypto.open(raw)?.let { return it }
+            // Старые установки: ключ лежал открытым текстом (64 hex). Шифруем один раз.
+            if (raw.length == 64 && raw.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+                runCatching { Crypto.seal(raw) }.getOrNull()?.let { p.edit().putString("deviceKey", it).apply() }
+                return raw
+            }
+            return null
+        }
         set(v) {
             if (v == null) return
+            memKey = v
             runCatching { Crypto.seal(v) }.getOrNull()?.let { p.edit().putString("deviceKey", it).apply() }
         }
 
@@ -60,9 +72,9 @@ object Store {
         val u = runCatching { java.io.File(dir, "userid.txt").readText().trim() }.getOrNull().orEmpty()
         if (c.isBlank() || u.isBlank()) return false
         cookie = c
-        userId = u
-        // Не удаляем файлы, если cookie не записалась (сбой keystore): импорт можно повторить.
+        // Не пишем userId, если cookie не сохранилась: иначе останется чужая пара.
         if (cookie != c) return false
+        userId = u
         // Одноразовый импорт: после «Стереть» cookie не должна воскресать из файла.
         java.io.File(dir, "cookie.txt").delete()
         java.io.File(dir, "userid.txt").delete()
@@ -82,5 +94,8 @@ object Store {
             p.edit().putString("installId", it).apply()
         }
 
-    fun resetDevice() = p.edit().remove("deviceId").remove("deviceKey").remove("lastNonce").apply()
+    fun resetDevice() {
+        memKey = null
+        p.edit().remove("deviceId").remove("deviceKey").remove("lastNonce").apply()
+    }
 }

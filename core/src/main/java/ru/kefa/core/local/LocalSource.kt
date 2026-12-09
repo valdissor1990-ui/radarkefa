@@ -99,6 +99,8 @@ class LocalSource(
                     if (!e.isClientMiss()) break
                 }
             }
+            // Пустой круг без единой ошибки — тоже повод сказать, что лучей нет.
+            if (ring.isEmpty()) note = note ?: "нет данных по лучам"
             val result = LocalMeasure(here, ring, cached = false, error = note)
             if (limited) backoff.onFailure(at) else backoff.onSuccess()
             cached = result
@@ -135,6 +137,7 @@ class LocalSource(
 
     private fun noteOf(e: Exception): String = when {
         e is ApiError && (e.code == 401 || e.code == 403) -> "сессия истекла"
+        e is ApiError && e.code == 404 -> "нет данных"
         e is IOException -> "нет связи"
         e is JSONException -> "битый ответ"
         else -> e.message ?: "ошибка"
