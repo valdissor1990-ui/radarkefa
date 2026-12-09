@@ -17,6 +17,7 @@ class LocalSourceTest {
     private var calls = 0
     private val points = mutableListOf<String>()
     private var fail: ApiError? = null
+    private var failAt: Int? = null
 
     private fun rate(perKm: Double, perMin: Double, min: Double = 85.0) =
         Rates(perKm, perMin, min, 300, null, null, 4.2, 9.0)
@@ -28,6 +29,7 @@ class LocalSourceTest {
         provider = { _, _, lat, lon ->
             calls++
             points += Config.pointId(lat, lon)
+            if (failAt == calls) throw ApiError("429", 429)
             fail?.let { throw it }
             mapOf("econom" to first, "comfort" to second)
         },
@@ -134,6 +136,31 @@ class LocalSourceTest {
         val comfort = m.here.first { it.cellId.endsWith(":comfort") }
         assertEquals(ObservationStatus.NO_TARIFF, comfort.status)
         assertNull(comfort.k)
+    }
+
+    @Test
+    fun `вне района не делает ни одного запроса`() {
+        val m = source().measure("c", "u", 55.0, 37.0)
+        assertEquals(0, calls)
+        assertNotNull(m.error)
+        assertTrue(m.here.isEmpty())
+        assertTrue(m.ring.isEmpty())
+    }
+
+    @Test
+    fun `сбой луча сохраняет точку и не добивает оставшиеся лучи`() {
+        val s = source()
+        failAt = 3
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals(3, calls)
+        assertEquals(2, m.here.size)
+        assertEquals(2, m.ring.size)
+        assertNotNull(m.error)
+        clock += 1_000
+        val again = s.measure("c", "u", lat, lon)
+        assertEquals(3, calls)
+        assertTrue(again.cached)
+        assertEquals(2, again.here.size)
     }
 
     @Test

@@ -46,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -305,6 +307,7 @@ private fun Root() {
                     },
                     onReset = { Store.resetDevice(); scope.launch { refresh() } },
                     onCheckSession = { cookie, uid ->
+                        Log.info("local", "check: cookie=${cookie.length}, uid=${uid.length}")
                         if (cookie.isBlank() || uid.isBlank()) {
                             sessionMsg = "Заполни cookie и userId"
                         } else scope.launch {
@@ -517,6 +520,7 @@ private fun Settings(
 ) {
     var cookie by remember { mutableStateOf(Store.cookie) }
     var uid by remember { mutableStateOf(Store.userId) }
+    var showCookie by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Сервер", fontWeight = FontWeight.Bold)
         OutlinedTextField(
@@ -551,8 +555,12 @@ private fun Settings(
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 maxLines = 4,
+                visualTransformation = if (showCookie) VisualTransformation.None else PasswordVisualTransformation(),
                 label = { Text("cookie") },
             )
+            TextButton(onClick = { showCookie = !showCookie }) {
+                Text(if (showCookie) "Скрыть cookie" else "Показать cookie")
+            }
             OutlinedTextField(
                 value = uid,
                 onValueChange = { uid = it },

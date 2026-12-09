@@ -46,7 +46,11 @@ class LocalSource(
         val at = now()
         val pointId = Config.pointId(lat, lon)
 
-        if (!backoff.canRequest(at)) return cached(pointId) ?: LocalMeasure(emptyList(), emptyList(), true, "backoff")
+        // Вне района Яндекс отдаёт 404: не жжём бюджет и не врём пустым кэшем.
+        if (!Config.inArea(lat, lon)) {
+            return LocalMeasure(emptyList(), emptyList(), false, "вне района замера")
+        }
+        if (!backoff.canRequest(at)) return cached(pointId)?.copy(cached = true) ?: LocalMeasure(emptyList(), emptyList(), true, "backoff")
         if (cached != null && cachedPointId == pointId && at - measuredAt < ttlMs) {
             return cached!!.copy(cached = true)
         }
@@ -54,12 +58,19 @@ class LocalSource(
         return try {
             val here = cells(cookie, userId, lat, lon, at)
             val ring = mutableListOf<Observation>()
+            var rayError: String? = null
             for ((_, bearing) in Config.dirs(4)) {
                 val (dLat, dLon) = Config.destPoint(lat, lon, bearing, radiusKm)
-                ring += cells(cookie, userId, dLat, dLon, at)
+                // Сбой одного луча не должен обнулять уже полученную точку.
+                try {
+                    ring += cells(cookie, userId, dLat, dLon, at)
+                } catch (e: ApiError) {
+                    rayError = e.message
+                    break
+                }
             }
-            val result = LocalMeasure(here, ring, cached = false)
-            backoff.onSuccess()
+            val result = LocalMeasure(here, ring, cached = false, error = rayError)
+            if (rayError == null) backoff.onSuccess() else backoff.onFailure(at)
             cached = result
             cachedPointId = pointId
             measuredAt = at
