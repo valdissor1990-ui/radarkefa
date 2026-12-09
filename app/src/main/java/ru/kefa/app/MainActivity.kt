@@ -1,7 +1,9 @@
 package ru.kefa.app
 
 import android.Manifest
+import android.content.Intent
 import android.os.Bundle
+import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -538,6 +540,14 @@ private fun Settings(
     var cookie by remember { mutableStateOf(Store.cookie) }
     var uid by remember { mutableStateOf(Store.userId) }
     var showCookie by remember { mutableStateOf(false) }
+    var authMsg by remember { mutableStateOf<String?>(null) }
+    val ctx = LocalContext.current
+    val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        authMsg = res.data?.getStringExtra(LoginActivity.EXTRA_MESSAGE)
+            ?: if (res.resultCode == android.app.Activity.RESULT_OK) "Готово" else "Вход отменён"
+        cookie = Store.cookie
+        uid = Store.userId
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Сервер", fontWeight = FontWeight.Bold)
         OutlinedTextField(
@@ -557,6 +567,40 @@ private fun Settings(
             TextButton(onClick = onReset) { Text("Сбросить устройство") }
         }
         message?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 8.dp)) }
+        if (BuildConfig.WEBVIEW_LOGIN) {
+            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+            Text("Вход в Яндекс", fontWeight = FontWeight.Bold)
+            Text(
+                "Только отдельный аккаунт, не связанный с Яндекс Про. Cookie шифруется ключом AndroidKeyStore и не покидает телефон.",
+                fontSize = 11.sp,
+                color = Color(0xFFB8C0CC),
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    authLauncher.launch(Intent(ctx, LoginActivity::class.java))
+                }) { Text("Войти в Яндекс") }
+                if (Store.localReady) {
+                    TextButton(onClick = {
+                        authLauncher.launch(
+                            Intent(ctx, LoginActivity::class.java).putExtra(LoginActivity.EXTRA_RESTORE, true)
+                        )
+                    }) { Text("Восстановить сессию") }
+                    TextButton(onClick = {
+                        Store.cookie = ""
+                        Store.userId = ""
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.removeAllCookies { cm.flush() }
+                        }
+                        cookie = ""
+                        uid = ""
+                        authMsg = "Сессия удалена"
+                    }) { Text("Выйти") }
+                }
+            }
+            authMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 6.dp)) }
+        }
         if (BuildConfig.DEBUG) {
             HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
             Text("Личный аккаунт Яндекса (dev)", fontWeight = FontWeight.Bold)
