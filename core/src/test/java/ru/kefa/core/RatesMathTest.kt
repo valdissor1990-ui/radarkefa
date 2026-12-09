@@ -1,4 +1,4 @@
-package ru.kefa.dispatch
+package ru.kefa.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

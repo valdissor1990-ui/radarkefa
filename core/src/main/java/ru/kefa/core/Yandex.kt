@@ -1,4 +1,4 @@
-package ru.kefa.dispatch
+package ru.kefa.core
 
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient

@@ -1,4 +1,4 @@
-package ru.kefa.dispatch
+package ru.kefa.core
 
 import java.util.Locale
 
