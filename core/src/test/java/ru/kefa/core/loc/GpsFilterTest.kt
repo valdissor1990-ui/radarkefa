@@ -43,6 +43,14 @@ class GpsFilterTest {
     }
 
     @Test
+    fun `NaN и отрицательная точность отбрасываются`() {
+        assertFalse(GpsFilter.accept(null, base.copy(accuracyM = Double.NaN)))
+        assertFalse(GpsFilter.accept(null, base.copy(accuracyM = -1.0)))
+        assertFalse(GpsFilter.accept(null, base.copy(lat = Double.NaN)))
+        assertFalse(GpsFilter.accept(null, base.copy(lon = Double.POSITIVE_INFINITY)))
+    }
+
+    @Test
     fun `шлюз не сдвигает опору после телепорта`() {
         val gate = GpsGate()
         assertTrue(gate.accept(base))

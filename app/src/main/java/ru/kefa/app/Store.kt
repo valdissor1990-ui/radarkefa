@@ -20,8 +20,9 @@ object Store {
         set(v) = p.edit().putString("deviceId", v).apply()
 
     var deviceKey: String?
-        get() = p.getString("deviceKey", null)
-        set(v) = p.edit().putString("deviceKey", v).apply()
+        // Старые записи лежат открытым текстом: open вернёт null, отдаём как есть.
+        get() = p.getString("deviceKey", null)?.let { Crypto.open(it) ?: it }
+        set(v) = p.edit().putString("deviceKey", v?.let { s -> runCatching { Crypto.seal(s) }.getOrElse { s } }).apply()
 
     var tariff: String
         get() = p.getString("tariff", "") ?: ""
@@ -39,7 +40,7 @@ object Store {
         get() = p.getString("cookie", null)?.let { Crypto.open(it) } ?: ""
         set(v) {
             if (v.isBlank()) p.edit().remove("cookie").apply()
-            else p.edit().putString("cookie", Crypto.seal(v)).apply()
+            else runCatching { Crypto.seal(v) }.getOrNull()?.let { p.edit().putString("cookie", it).apply() }
         }
 
     var userId: String
@@ -56,6 +57,9 @@ object Store {
         if (c.isBlank() || u.isBlank()) return false
         cookie = c
         userId = u
+        // Одноразовый импорт: после «Стереть» cookie не должна воскресать из файла.
+        java.io.File(dir, "cookie.txt").delete()
+        java.io.File(dir, "userid.txt").delete()
         return true
     }
 

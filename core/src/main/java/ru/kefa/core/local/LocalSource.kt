@@ -1,5 +1,6 @@
 package ru.kefa.core.local
 
+import org.json.JSONException
 import ru.kefa.core.ApiError
 import ru.kefa.core.Config
 import ru.kefa.core.Rates
@@ -9,6 +10,7 @@ import ru.kefa.core.model.Observation
 import ru.kefa.core.model.ObservationStatus
 import ru.kefa.core.model.Source
 import ru.kefa.core.net.Backoff
+import java.io.IOException
 
 fun interface RatesProvider {
     fun rates(cookie: String, userId: String, lat: Double, lon: Double): Map<String, Rates>
@@ -23,17 +25,22 @@ data class LocalMeasure(
 
 /**
  * Локальный источник кэфа: точка водителя и 4 луча за один круг.
- * Кэш — по округлённой точке (~100 м), TTL 90 с; 429/капча включают backoff.
+ * Кэш — по точке (~100 м) и аккаунту, TTL 90 с.
+ * Backoff включают только 429, капча и 5xx; 401/403 дают статус «сессия истекла».
+ *
+ * shortcut: monitor держится на время сети; вызывать только из IO-потока.
  */
 class LocalSource(
     private val provider: RatesProvider = RatesProvider(Yandex::routestats),
     private val now: () -> Long = System::currentTimeMillis,
     private val backoff: Backoff = Backoff(),
     private val ttlMs: Long = 90_000L,
+    private val staleMs: Long = 10 * 60_000L,
 ) {
     private var cached: LocalMeasure? = null
     private var cachedPointId: String? = null
     private var measuredAt = 0L
+    private var accountKey: String? = null
 
     @Synchronized
     fun measure(
@@ -46,44 +53,89 @@ class LocalSource(
         val at = now()
         val pointId = Config.pointId(lat, lon)
 
+        // Смена аккаунта: чужой кэш и чужая пауза не должны влиять на новый.
+        val account = userId + "\u0000" + cookie
+        if (account != accountKey) {
+            accountKey = account
+            cached = null
+            cachedPointId = null
+            backoff.reset()
+        }
+
         // Вне района Яндекс отдаёт 404: не жжём бюджет и не врём пустым кэшем.
         if (!Config.inArea(lat, lon)) {
             return LocalMeasure(emptyList(), emptyList(), false, "вне района замера")
         }
-        if (!backoff.canRequest(at)) return cached(pointId)?.copy(cached = true) ?: LocalMeasure(emptyList(), emptyList(), true, "backoff")
-        if (cached != null && cachedPointId == pointId && at - measuredAt < ttlMs) {
-            return cached!!.copy(cached = true)
+        if (!backoff.canRequest(at)) {
+            return stale(pointId, at) ?: LocalMeasure(emptyList(), emptyList(), false, "пауза после лимита")
+        }
+        if (cached != null && cachedPointId == pointId) {
+            val age = at - measuredAt
+            if (age in 0 until ttlMs) return cached!!.copy(cached = true)
         }
 
         return try {
             val here = cells(cookie, userId, lat, lon, at)
             val ring = mutableListOf<Observation>()
-            var rayError: String? = null
+            var note: String? = null
+            var limited = false
             for ((_, bearing) in Config.dirs(4)) {
                 val (dLat, dLon) = Config.destPoint(lat, lon, bearing, radiusKm)
-                // Сбой одного луча не должен обнулять уже полученную точку.
+                // Луч за границей района Яндекс встретит 404: пропускаем молча.
+                if (!Config.inArea(dLat, dLon)) continue
                 try {
                     ring += cells(cookie, userId, dLat, dLon, at)
-                } catch (e: ApiError) {
-                    rayError = e.message
-                    break
+                } catch (e: Exception) {
+                    transient(e)
+                    note = noteOf(e)
+                    if (rateLimited(e)) {
+                        limited = true
+                        break
+                    }
+                    // 401/403 и обрыв сети: остальные лучи дадут то же самое.
+                    if (!e.isClientMiss()) break
                 }
             }
-            val result = LocalMeasure(here, ring, cached = false, error = rayError)
-            if (rayError == null) backoff.onSuccess() else backoff.onFailure(at)
+            val result = LocalMeasure(here, ring, cached = false, error = note)
+            if (limited) backoff.onFailure(at) else backoff.onSuccess()
             cached = result
             cachedPointId = pointId
             measuredAt = at
             result
-        } catch (e: ApiError) {
-            backoff.onFailure(at)
-            cached(pointId) ?: LocalMeasure(emptyList(), emptyList(), true, e.message)
+        } catch (e: Exception) {
+            transient(e)
+            if (rateLimited(e)) backoff.onFailure(at)
+            val msg = noteOf(e)
+            // Старый кэш отдаём с пометкой ошибки: цифры есть, но они не свежие.
+            stale(pointId, at)?.copy(error = msg) ?: LocalMeasure(emptyList(), emptyList(), false, msg)
         }
     }
 
-    // Кэш чужой точки не отдаём: водитель уже уехал, цифры ввели бы в заблуждение.
-    private fun cached(pointId: String): LocalMeasure? =
-        cached?.takeIf { cachedPointId == pointId }
+    // Кэш чужой точки или старше 10 минут не отдаём: цифры ввели бы в заблуждение.
+    private fun stale(pointId: String, at: Long): LocalMeasure? {
+        val m = cached?.takeIf { cachedPointId == pointId } ?: return null
+        val age = at - measuredAt
+        if (age !in 0..staleMs) return null
+        return m.copy(cached = true)
+    }
+
+    private fun transient(e: Exception) {
+        if (e is ApiError || e is IOException || e is JSONException) return
+        throw e
+    }
+
+    private fun rateLimited(e: Exception): Boolean =
+        e is ApiError && (e.code == 429 || e.code >= 500 || e.message == "captcha")
+
+    private fun Exception.isClientMiss(): Boolean =
+        this is ApiError && (code == 401 || code == 403 || code == 404)
+
+    private fun noteOf(e: Exception): String = when {
+        e is ApiError && (e.code == 401 || e.code == 403) -> "сессия истекла"
+        e is IOException -> "нет связи"
+        e is JSONException -> "битый ответ"
+        else -> e.message ?: "ошибка"
+    }
 
     private fun cells(cookie: String, userId: String, lat: Double, lon: Double, at: Long): List<Observation> {
         val id = Config.pointId(lat, lon)

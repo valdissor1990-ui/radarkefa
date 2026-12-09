@@ -20,6 +20,8 @@ object GpsFilter {
     const val MAX_GAP_MS = 10 * 60_000L
 
     fun accept(prev: Fix?, next: Fix): Boolean {
+        if (!next.lat.isFinite() || !next.lon.isFinite()) return false
+        if (!next.accuracyM.isFinite() || next.accuracyM < 0) return false
         if (next.accuracyM > MAX_ACCURACY_M) return false
         if (prev == null) return true
         val dtMs = next.atMs - prev.atMs

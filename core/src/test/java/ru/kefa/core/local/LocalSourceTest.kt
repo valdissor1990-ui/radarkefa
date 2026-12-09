@@ -11,12 +11,13 @@ import ru.kefa.core.Config
 import ru.kefa.core.Rates
 import ru.kefa.core.model.ObservationStatus
 import ru.kefa.core.net.Backoff
+import java.io.IOException
 
 class LocalSourceTest {
     private var clock = 1_000_000L
     private var calls = 0
     private val points = mutableListOf<String>()
-    private var fail: ApiError? = null
+    private var fail: Exception? = null
     private var failAt: Int? = null
 
     private fun rate(perKm: Double, perMin: Double, min: Double = 85.0) =
@@ -25,7 +26,7 @@ class LocalSourceTest {
     private val first = rate(13.0, 6.0)
     private val second = rate(14.95, 6.9)
 
-    private fun source() = LocalSource(
+    private fun source(backoff: Backoff = Backoff(jitterMs = { it })) = LocalSource(
         provider = { _, _, lat, lon ->
             calls++
             points += Config.pointId(lat, lon)
@@ -34,7 +35,7 @@ class LocalSourceTest {
             mapOf("econom" to first, "comfort" to second)
         },
         now = { clock },
-        backoff = Backoff(jitterMs = { it }),
+        backoff = backoff,
     )
 
     private val lat = 56.9999
@@ -93,9 +94,9 @@ class LocalSourceTest {
         assertEquals(1, calls)
         clock += 1_000
         val paused = s.measure("c", "u", lat, lon)
-        assertEquals("backoff", paused.error)
+        assertEquals("пауза после лимита", paused.error)
         assertEquals(1, calls)
-        assertTrue(paused.cached)
+        assertFalse(paused.cached)
     }
 
     @Test
@@ -161,6 +162,97 @@ class LocalSourceTest {
         assertEquals(3, calls)
         assertTrue(again.cached)
         assertEquals(2, again.here.size)
+    }
+
+    @Test
+    fun `сетевой сбой не включает паузу и не роняет вызов`() {
+        val b = Backoff(jitterMs = { it })
+        val s = LocalSource(
+            provider = { _, _, _, _ -> calls++; throw IOException("timeout") },
+            now = { clock },
+            backoff = b,
+        )
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals("нет связи", m.error)
+        assertFalse(m.cached)
+        assertEquals(0, b.level)
+        assertTrue(b.canRequest(clock))
+        s.measure("c", "u", lat, lon)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun `401 говорит про сессию и не включает паузу`() {
+        val b = Backoff(jitterMs = { it })
+        val s = LocalSource(
+            provider = { _, _, _, _ -> calls++; throw ApiError("auth 401", 401) },
+            now = { clock },
+            backoff = b,
+        )
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals("сессия истекла", m.error)
+        assertEquals(0, b.level)
+        assertTrue(b.canRequest(clock))
+    }
+
+    @Test
+    fun `429 на луче включает паузу и сохраняет точку`() {
+        val b = Backoff(jitterMs = { it })
+        val s = source(b)
+        failAt = 3 // here, первый луч, второй луч
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals(3, calls)
+        assertEquals(2, m.here.size)
+        assertEquals(2, m.ring.size)
+        assertEquals("429", m.error)
+        assertEquals(1, b.level)
+        clock += 1_000
+        val cached = s.measure("c", "u", lat, lon)
+        assertEquals(3, calls)
+        assertTrue(cached.cached)
+        assertEquals(2, cached.here.size)
+    }
+
+    @Test
+    fun `кэш старше 10 минут не отдаётся`() {
+        val s = source()
+        s.measure("c", "u", lat, lon)
+        fail = ApiError("429", 429)
+        clock += 11 * 60_000
+        val gone = s.measure("c", "u", lat, lon)
+        assertFalse(gone.cached)
+        assertTrue(gone.here.isEmpty())
+        assertEquals(6, calls)
+    }
+
+    @Test
+    fun `перевод часов назад не делает кэш свежим`() {
+        val s = source()
+        s.measure("c", "u", lat, lon)
+        clock -= 5_000
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals(10, calls)
+        assertFalse(m.cached)
+    }
+
+    @Test
+    fun `смена аккаунта сбрасывает кэш`() {
+        val s = source()
+        s.measure("cookie-a", "u", lat, lon)
+        clock += 1_000
+        val m = s.measure("cookie-b", "u", lat, lon)
+        assertEquals(10, calls)
+        assertFalse(m.cached)
+    }
+
+    @Test
+    fun `луч вне района пропускается без ошибки`() {
+        val s = source()
+        val m = s.measure("c", "u", 56.82, 40.97)
+        assertEquals(4, calls)
+        assertEquals(2, m.here.size)
+        assertEquals(6, m.ring.size)
+        assertNull(m.error)
     }
 
     @Test

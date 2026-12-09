@@ -61,15 +61,6 @@ class BackoffTest {
     }
 
     @Test
-    fun `восстановление состояния переживает перезапуск`() {
-        val b = plain()
-        b.restore(2, now + 1_000)
-        assertFalse(b.canRequest(now))
-        assertTrue(b.canRequest(now + 1_000))
-        assertEquals(2, b.level)
-    }
-
-    @Test
     fun `reset обнуляет паузу`() {
         val b = plain()
         b.onFailure(now)

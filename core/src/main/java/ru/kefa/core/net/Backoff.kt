@@ -32,11 +32,6 @@ class Backoff(
         if (level > 0) level--
     }
 
-    fun restore(level: Int, untilMs: Long) {
-        this.level = level.coerceIn(0, stepsMs.size)
-        this.untilMs = untilMs
-    }
-
     fun reset() {
         level = 0
         untilMs = 0L

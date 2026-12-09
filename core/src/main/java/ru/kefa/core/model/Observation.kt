@@ -28,6 +28,6 @@ data class Observation(
 
 fun Observation.confidence(nowMs: Long, ttlMs: Long): Float {
     if (status != ObservationStatus.OK || ttlMs <= 0L) return 0f
-    val ageMs = nowMs - observedAtMs
+    val ageMs = (nowMs - observedAtMs).coerceAtLeast(0L)
     return ((ttlMs - ageMs).toFloat() / ttlMs).coerceIn(0f, 1f)
 }
