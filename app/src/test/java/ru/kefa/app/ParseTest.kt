@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.kefa.core.model.Source
 
 class ParseTest {
     private val raw = """
@@ -49,6 +50,19 @@ class ParseTest {
     @Test fun emptyBodyIsSafe() {
         val s = Parse.snapshot("""{"zones":[]}""")
         assertEquals(0, s.cells.size)
+    }
+
+    @Test fun parsesSourceWithBackwardCompatibility() {
+        val s = Parse.snapshot(
+            """{"zones":[
+                {"id":"a","source":"local","observedAtMs":1765000000000},
+                {"id":"b"}
+            ]}"""
+        )
+        assertEquals(Source.LOCAL, s.cells[0].source)
+        assertEquals(1765000000000L, s.cells[0].observedAtMs)
+        assertEquals(Source.DISPATCH, s.cells[1].source)
+        assertNull(s.cells[1].observedAtMs)
     }
 
     @Test fun manifestRequiresHashAndCode() {

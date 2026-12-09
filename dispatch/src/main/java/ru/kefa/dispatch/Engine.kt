@@ -64,6 +64,7 @@ data class Cell(
         .put("extraRub", extraRub ?: JSONObject.NULL)
         .put("baseDrift", baseDrift)
         .put("measuredAt", measuredAt)
+        .put("source", "dispatch")
         .put("baseVersion", "v0-manual")
         .put("distance", distance ?: JSONObject.NULL)
         .put("time", time ?: JSONObject.NULL)
