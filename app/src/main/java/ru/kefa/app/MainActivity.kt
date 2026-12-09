@@ -120,6 +120,7 @@ private fun Root() {
     var serverUrl by remember { mutableStateOf(Store.baseUrl) }
     var myLoc by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var ownSector by remember { mutableStateOf<String?>(null) }
+    var localReadings by remember { mutableStateOf<Map<String, Reading>>(emptyMap()) }
     var autoMsg by remember { mutableStateOf<String?>(null) }
     val badSignature = Security.signatureMatches(ctx) == false
 
@@ -156,10 +157,16 @@ private fun Root() {
         myLoc = loc
         ownSector = Sectors.of(loc.first, loc.second)?.id
         autoMsg = null
-        withContext(Dispatchers.IO) {
+        val m = withContext(Dispatchers.IO) {
             runCatching { LocalHub.measureHere(loc.first, loc.second) }
                 .onFailure { Log.warn("auto", "локальный замер: ${it.message}") }
+                .getOrNull()
         }
+        // Свой сектор показываем из личного замера, даже если сервер недоступен.
+        val fresh = m?.here.orEmpty()
+            .filter { it.status == ru.kefa.core.model.ObservationStatus.OK && it.k != null }
+            .associate { it.cellId.substringAfterLast(':') to Reading(it.k!!, it.extraRub, it.observedAtMs) }
+        if (fresh.isNotEmpty()) localReadings = fresh
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -215,12 +222,14 @@ private fun Root() {
         containerColor = Dark.background,
         topBar = {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp, 12.dp, 16.dp, 0.dp)) {
+                val hasLocal = localReadings.isNotEmpty()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Кэф", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD54A))
                         val s = snapshot
                         Text(
                             when {
+                                s == null && hasLocal -> "своя учётка · личный замер"
                                 s == null -> "нет данных"
                                 s.stoppedReason != null -> "остановлен: ${s.stoppedReason}"
                                 s.degraded -> "деградация"
@@ -228,6 +237,7 @@ private fun Root() {
                                 else -> "свежие · ${s.freshCount}/${s.totalCells}"
                             },
                             color = when {
+                                s == null && hasLocal -> Color(0xFF7ED99A)
                                 s == null -> Color(0xFFB8C0CC)
                                 s.stoppedReason != null || s.degraded -> Color(0xFFFF6B6B)
                                 s.stale -> Color(0xFFFFB74D)
@@ -237,7 +247,10 @@ private fun Root() {
                         )
                     }
                 }
-                error?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) }
+                error?.let { if (!hasLocal) Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) }
+                if (hasLocal && error != null) {
+                    Text("сервер недоступен — показан личный замер", color = Color(0xFFFFB74D), fontSize = 12.sp)
+                }
                 autoMsg?.let { Text(it, color = Color(0xFFFFB74D), fontSize = 12.sp) }
                 if (Updater.updateAvailable(manifest)) {
                     Card(Modifier.fillMaxWidth().padding(top = 8.dp), colors = CardDefaults.cardColors(containerColor = Dark.surfaceVariant)) {
@@ -292,6 +305,7 @@ private fun Root() {
                         tariff = t
                         Store.tariff = t
                     },
+                    localReadings = localReadings,
                 )
                 1 -> ServerTab(snapshot, error, loading, onCheck = { scope.launch { refresh() } })
                 else -> Settings(

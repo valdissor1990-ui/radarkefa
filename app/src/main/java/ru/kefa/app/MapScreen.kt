@@ -79,14 +79,31 @@ fun MapScreen(
     ownSector: String?,
     myLoc: Pair<Double, Double>?,
     onTariff: (String) -> Unit,
+    localReadings: Map<String, Reading> = emptyMap(),
 ) {
     val ctx = LocalContext.current
     val now = System.currentTimeMillis()
-    val values = remember(snapshot, tariff, now / 30_000) {
+    val values: Map<String, SectorValue> = remember(snapshot, tariff, now / 30_000, ownSector, localReadings) {
+        val at = System.currentTimeMillis()
+        val m = HashMap<String, SectorValue>()
         snapshot?.sectors.orEmpty()
             .filter { it.tariff == tariff }
-            .mapNotNull { s -> SectorMerge.value(s, System.currentTimeMillis())?.let { s.id to it } }
-            .toMap()
+            .forEach { s -> SectorMerge.value(s, at)?.let { m[s.id] = it } }
+        // Сервер недоступен или ещё не знает свой сектор — показываем личный замер водителя.
+        val lr = localReadings[tariff]
+        if (ownSector != null && m[ownSector] == null && lr != null &&
+            at - lr.atMs <= Config.REPORT_TTL_MS
+        ) {
+            m[ownSector] = SectorValue(
+                kef = lr.kef,
+                rub = lr.extraRub,
+                lowRub = null,
+                highRub = lr.extraRub,
+                note = "своя учётка",
+                ageSec = ((at - lr.atMs).coerceAtLeast(0L)) / 1000L,
+            )
+        }
+        m
     }
     var selected by remember { mutableStateOf<String?>(null) }
     var styleReady by remember { mutableStateOf(false) }
