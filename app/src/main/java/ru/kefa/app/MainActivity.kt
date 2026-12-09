@@ -46,13 +46,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import ru.kefa.core.Config
+import ru.kefa.core.Yandex
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,11 +79,11 @@ fun KefaTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = Dark, content = content)
 }
 
-private fun rubText(v: Int?): String = v?.let { if (it > 0) "+$it ₽" else "0 ₽" } ?: "—"
+fun rubText(v: Int?): String = v?.let { if (it > 0) "+$it ₽" else "0 ₽" } ?: "—"
 private fun rateText(v: Double?): String = v?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
 private fun rateLine(c: Cell): String =
     "${c.tariffName} · ${rateText(c.perKm)} ₽/км · ${rateText(c.perMin)} ₽/мин"
-private fun statusNote(c: Cell): String = when {
+private fun statusNote(c: Cell): String = (when {
     c.baseDrift -> "ставка ниже базы"
     c.status == "ok" -> c.ageSec?.let { "обновлено $it с назад" } ?: "свежо"
     c.status == "stale" -> "устарело" + (c.ageSec?.let { " · $it с" } ?: "")
@@ -86,7 +91,7 @@ private fun statusNote(c: Cell): String = when {
     c.status == "not_offered" -> "тариф не отдаётся в точке"
     c.status == "bad_data" -> "битые данные"
     else -> "нет замера"
-}
+}) + srcNote(c)
 private fun statusColor(c: Cell): Color =
     if (c.status == "ok" && !c.baseDrift) Color(0xFF7ED99A) else Color(0xFFFFB74D)
 private fun pick(cells: List<Cell>): Cell? =
@@ -103,6 +108,7 @@ private fun Root() {
     var tariff by remember { mutableStateOf(Store.tariff) }
     var manifest by remember { mutableStateOf<OtaManifest?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
+    var sessionMsg by remember { mutableStateOf<String?>(null) }
     var logLines by remember { mutableStateOf(Log.tail(300)) }
     var serverUrl by remember { mutableStateOf(Store.baseUrl) }
     var nearby by remember { mutableStateOf<Nearby?>(null) }
@@ -110,6 +116,13 @@ private fun Root() {
     var locating by remember { mutableStateOf(false) }
     var nearbyTries by remember { mutableIntStateOf(0) }
     val badSignature = Security.signatureMatches(ctx) == false
+
+    LaunchedEffect(Unit) {
+        if (BuildConfig.DEBUG && !Store.localReady && Store.importDevFiles(ctx.filesDir)) {
+            sessionMsg = "Импортированы cookie и userId из files/"
+            Log.info("local", "импортированы cookie и userId из files/")
+        }
+    }
 
     suspend fun refresh() {
         loading = true
@@ -137,9 +150,25 @@ private fun Root() {
                 nearbyMsg = "Нет координат: включите геолокацию"
                 return
             }
-            val n = withContext(Dispatchers.IO) { Api.nearby(loc.first, loc.second) }
+            Log.info("ui", "loc ok")
+            val (n, fallback) = withContext(Dispatchers.IO) {
+                try {
+                    val raw = Api.nearby(loc.first, loc.second)
+                    LocalHub.augment(raw, loc.first, loc.second) to false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Причина без координат и cookie: только код или класс ошибки.
+                    Log.warn("ui", "nearby failed: ${(e as? ApiException)?.code ?: e::class.simpleName}")
+                    // Диспетчер недоступен: личный замер всё равно показываем.
+                    (LocalHub.localOnly(loc.first, loc.second, Config.RADIUS_KM) ?: throw e) to true
+                }
+            }
+            if (fallback) nearbyMsg = "Диспетчер недоступен: только личный замер"
             nearby = n
             Log.info("ui", "nearby here=${n.here.size} ring=${n.ring.size} pending=${n.pending}")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             nearbyMsg = e.message
             Log.error("ui", "nearby failed", e)
@@ -294,7 +323,25 @@ private fun Root() {
                         }
                     },
                     onReset = { Store.resetDevice(); scope.launch { refresh() } },
+                    onCheckSession = { cookie, uid ->
+                        Log.info("local", "check: cookie=${cookie.length}, uid=${uid.length}")
+                        if (cookie.isBlank() || uid.isBlank()) {
+                            sessionMsg = "Заполни cookie и userId"
+                        } else scope.launch {
+                            sessionMsg = "Проверяю сессию…"
+                            sessionMsg = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val n = Yandex.routestats(cookie, uid, Config.zones[0].lat, Config.zones[0].lon).size
+                                    "Сессия жива, тарифов: $n"
+                                }.getOrElse {
+                                    Log.warn("local", "session check: ${it.message}")
+                                    "Ошибка: ${it.message}"
+                                }
+                            }
+                        }
+                    },
                     message = updateMsg,
+                    sessionMsg = sessionMsg,
                 )
             }
         }
@@ -384,7 +431,7 @@ private fun NearbySection(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            rubText(here.extraRub),
+                            rubCell(here),
                             fontSize = 34.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (here.extraRub == null) Color(0xFF6B7480) else Color(0xFFFFD54A),
@@ -426,7 +473,7 @@ private fun SectorCard(s: Sector, cells: List<Cell>, modifier: Modifier = Modifi
                 Text("${s.distanceKm} км", fontSize = 10.sp, color = Color(0xFF8A93A0))
             }
             Text(
-                rubText(c?.extraRub),
+                c?.let { rubCell(it) } ?: "—",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (c?.extraRub == null) Color(0xFF6B7480) else Color(0xFFFFD54A),
@@ -451,7 +498,7 @@ private fun CellCard(c: Cell) {
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    rubText(c.extraRub),
+                    rubCell(c),
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (c.extraRub == null) Color(0xFF6B7480) else Color(0xFFFFD54A),
@@ -484,8 +531,13 @@ private fun Settings(
     onSave: () -> Unit,
     onCheckUpdate: () -> Unit,
     onReset: () -> Unit,
+    onCheckSession: (String, String) -> Unit,
     message: String?,
+    sessionMsg: String?,
 ) {
+    var cookie by remember { mutableStateOf(Store.cookie) }
+    var uid by remember { mutableStateOf(Store.userId) }
+    var showCookie by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Сервер", fontWeight = FontWeight.Bold)
         OutlinedTextField(
@@ -505,7 +557,57 @@ private fun Settings(
             TextButton(onClick = onReset) { Text("Сбросить устройство") }
         }
         message?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 8.dp)) }
+        if (BuildConfig.DEBUG) {
+            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+            Text("Личный аккаунт Яндекса (dev)", fontWeight = FontWeight.Bold)
+            Text(
+                "Вставь cookie и userId из браузера. Cookie шифруется ключом AndroidKeyStore и не покидает телефон.",
+                fontSize = 11.sp,
+                color = Color(0xFFB8C0CC),
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+            OutlinedTextField(
+                value = cookie,
+                onValueChange = { cookie = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 4,
+                visualTransformation = if (showCookie) VisualTransformation.None else PasswordVisualTransformation(),
+                label = { Text("cookie") },
+            )
+            TextButton(onClick = { showCookie = !showCookie }) {
+                Text(if (showCookie) "Скрыть cookie" else "Показать cookie")
+            }
+            OutlinedTextField(
+                value = uid,
+                onValueChange = { uid = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                singleLine = true,
+                label = { Text("userId") },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Button(onClick = {
+                    Store.cookie = cookie.trim()
+                    Store.userId = uid
+                    onCheckSession(Store.cookie, Store.userId)
+                }) { Text("Сохранить и проверить") }
+                TextButton(onClick = { cookie = ""; uid = ""; Store.cookie = ""; Store.userId = "" }) {
+                    Text("Стереть")
+                }
+            }
+            Text(
+                if (Store.localReady) "Личный источник настроен" else "Личный источник не настроен",
+                fontSize = 11.sp,
+                color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFF6B7480),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            sessionMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 4.dp)) }
+        }
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
-        Text("Замеры выполняет сервер. Cookie и база не хранятся в приложении.", fontSize = 11.sp, color = Color(0xFF6B7480))
+        Text(
+            "Данные диспетчера приходят с сервера. Cookie личного аккаунта хранится только на этом телефоне.",
+            fontSize = 11.sp,
+            color = Color(0xFF6B7480),
+        )
     }
 }

@@ -31,13 +31,15 @@ object Yandex {
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    @Volatile private var csrf: String? = null
-    @Volatile private var csrfAt = 0L
+    private data class Csrf(val sk: String, val at: Long)
+
+    // Разные аккаунты (диспетчер и водитель) не должны перезаписывать токен друг друга.
+    private val csrfCache = java.util.concurrent.ConcurrentHashMap<String, Csrf>()
 
     @Synchronized
-    fun csrf(cookie: String, force: Boolean = false): String {
+    fun csrf(cookie: String): String {
         val now = System.currentTimeMillis()
-        csrf?.let { if (!force && now - csrfAt < 50 * 60_000) return it }
+        csrfCache[cookie]?.let { if (now - it.at < 50 * 60_000) return it.sk }
         val req = Request.Builder()
             .url("${Config.API}/csrf_token")
             .post("{}".toRequestBody(json))
@@ -51,10 +53,13 @@ object Yandex {
             if (!r.isSuccessful) throw ApiError("csrf ${r.code}", r.code)
             val sk = JSONObject(text).optString("sk")
             if (sk.isBlank()) throw ApiError("csrf empty", 0)
-            csrf = sk
-            csrfAt = now
+            csrfCache[cookie] = Csrf(sk, now)
             return sk
         }
+    }
+
+    fun invalidate(cookie: String) {
+        csrfCache.remove(cookie)
     }
 
     fun routestats(cookie: String, userId: String, lat: Double, lon: Double): Map<String, Rates> {
@@ -97,10 +102,13 @@ object Yandex {
 
         return http.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
-            if (r.code == 401 || r.code == 403) throw ApiError("auth ${r.code}", r.code)
+            if (r.code == 401 || r.code == 403) {
+                invalidate(cookie)
+                throw ApiError("auth ${r.code}", r.code)
+            }
             if (r.code == 429) {
                 // Токен мог протухнуть одновременно с лимитом: в следующий раз возьмём свежий.
-                csrf = null
+                invalidate(cookie)
                 throw ApiError("429", 429)
             }
             if (text.trimStart().startsWith("<")) throw ApiError("captcha", 0)
