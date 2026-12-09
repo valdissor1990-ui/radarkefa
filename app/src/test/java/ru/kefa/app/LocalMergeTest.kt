@@ -91,6 +91,8 @@ class LocalMergeTest {
         assertEquals(100, c.highRub)
         assertEquals("расхождение", c.mergeNote)
         assertEquals("0–100 ₽", rubCell(c))
+        // Ставки — у источника с большим кэфом (локальный 1.5), а не у диспетчера.
+        assertEquals(19.5, c.perKm!!, 0.001)
     }
 
     @Test
@@ -149,5 +151,27 @@ class LocalMergeTest {
         val out = apply(n, LocalMeasure(listOf(local(1.0, 0, now)), emptyList(), false))
         assertEquals(1, out.here.size)
         assertEquals("локально", out.here.single().mergeNote)
+    }
+
+    @Test
+    fun `непустой сектор дополняется вторым тарифом`() {
+        val (dLat, dLon) = Config.destPoint(lat, lon, 0.0, 1.0)
+        val north = Config.pointId(dLat, dLon)
+        val base = dispatch(1.0, 0, now - 10_000).copy(id = north, cellId = "$north:econom")
+        val n = Nearby(null, 1.0, emptyList(), listOf(Sector("С", 0, 1.0, listOf(base))), 0, false)
+        val comfort = local(1.0, 0, now).copy(cellId = "$north:comfort")
+        val out = apply(n, LocalMeasure(emptyList(), listOf(comfort), false))
+        val cells = out.ring.single().cells
+        assertEquals(2, cells.size)
+        assertEquals(Source.DISPATCH, cells.first { it.tariff == "econom" }.source)
+        assertEquals(Source.LOCAL, cells.first { it.tariff == "comfort" }.source)
+    }
+
+    @Test
+    fun `точка без тарифа не подменяет диспетчера`() {
+        val n = Nearby(null, 1.0, emptyList(), emptyList(), 0, false)
+        val noTariff = local(1.0, 0, now).copy(status = ObservationStatus.NO_TARIFF)
+        val out = apply(n, LocalMeasure(listOf(noTariff), emptyList(), false))
+        assertEquals(0, out.here.size)
     }
 }

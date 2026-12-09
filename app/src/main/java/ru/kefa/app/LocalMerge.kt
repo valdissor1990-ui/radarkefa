@@ -9,7 +9,9 @@ import ru.kefa.core.model.Observation
 import ru.kefa.core.model.ObservationStatus
 import ru.kefa.core.model.Source
 import java.util.Locale
-import kotlinx.coroutines.CancellationException/** Подмешивает личный замер водителя к ответу диспетчера. */
+import kotlinx.coroutines.CancellationException
+
+/** Подмешивает личный замер водителя к ответу диспетчера. */
 object LocalHub {
     private val source = LocalSource()
 
@@ -47,17 +49,20 @@ object LocalMerge {
         val local = (m.here + m.ring).associateBy { it.cellId }
         val here = n.here.map { mergeCell(it, local[it.cellId], now) }.toMutableList()
         // Пустая точка диспетчера не должна скрывать уже полученный личный замер.
-        for (l in m.here) if (here.none { it.cellId == l.cellId }) here += l.toLocalCell(now)
+        for (l in m.here) {
+            if (l.status != ObservationStatus.OK && l.status != ObservationStatus.OUTLIER) continue
+            if (here.none { it.cellId == l.cellId }) here += l.toLocalCell(now)
+        }
         val ring = if (n.ring.isEmpty()) {
             localRing(m, lat, lon, radiusKm, now)
         } else n.ring.map { s ->
-            val merged = s.cells.map { mergeCell(it, local[it.cellId], now) }
-            if (merged.isNotEmpty()) s.copy(cells = merged) else {
-                // Диспетчер поставил луч в очередь: показываем личные цифры этого луча.
-                val (dLat, dLon) = Config.destPoint(lat, lon, s.bearing.toDouble(), s.distanceKm)
-                val id = Config.pointId(dLat, dLon)
-                s.copy(cells = m.ring.filter { it.cellId.substringBeforeLast(':') == id }.map { it.toLocalCell(now) })
-            }
+            val (dLat, dLon) = Config.destPoint(lat, lon, s.bearing.toDouble(), s.distanceKm)
+            val pointId = Config.pointId(dLat, dLon)
+            val mine = m.ring.filter { it.cellId.substringBeforeLast(':') == pointId }
+            val merged = s.cells.map { mergeCell(it, local[it.cellId], now) }.toMutableList()
+            // Луч, поставленный диспетчером в очередь, дополняем личными цифрами (все тарифы).
+            for (l in mine) if (merged.none { it.cellId == l.cellId }) merged += l.toLocalCell(now)
+            s.copy(cells = merged)
         }
         return n.copy(here = here, ring = ring)
     }
@@ -113,7 +118,7 @@ object LocalMerge {
         if (l == null) return c
         val d = c.toObservation()
         val r = Merger.merge(l, d, now)
-        if (r.status == MergeStatus.NO_DATA) return c.copy(mergeNote = "локально без данных")
+        if (r.status == MergeStatus.NO_DATA) return c.copy(mergeNote = "локально устарело")
         // Возраст — по тому источнику, чьи цифры показаны; при расхождении консервативно старейший.
         val shownAt = when (r.source) {
             Source.LOCAL -> l.observedAtMs
@@ -130,14 +135,19 @@ object LocalMerge {
         // Диапазон только когда рубли есть у обоих; иначе показываем известную цифру.
         val rub = if (r.status == MergeStatus.DIVERGENT) r.highRub ?: l.extraRub ?: c.extraRub
         else r.highRub ?: c.extraRub
+        // При расхождении ставки берём у источника с показанным (большим) кэфом.
+        val pickLocal = when {
+            r.status == MergeStatus.DIVERGENT -> (l.k ?: 0.0) >= (d.k ?: 0.0)
+            else -> r.source == Source.LOCAL
+        }
         return c.copy(
             status = if (rub == null) c.status else "ok",
             kef = r.highK ?: c.kef,
             extraRub = rub,
             lowRub = if (r.status == MergeStatus.DIVERGENT) r.lowRub else null,
             highRub = if (r.status == MergeStatus.DIVERGENT) r.highRub else null,
-            perKm = if (r.source == Source.LOCAL) l.perKm ?: d.perKm else d.perKm ?: l.perKm,
-            perMin = if (r.source == Source.LOCAL) l.perMin ?: d.perMin else d.perMin ?: l.perMin,
+            perKm = if (pickLocal) l.perKm ?: d.perKm else d.perKm ?: l.perKm,
+            perMin = if (pickLocal) l.perMin ?: d.perMin else d.perMin ?: l.perMin,
             source = r.source ?: c.source,
             observedAtMs = shownAt.takeIf { it > 0 },
             ageSec = if (shownAt > 0) age.toLong() else c.ageSec,

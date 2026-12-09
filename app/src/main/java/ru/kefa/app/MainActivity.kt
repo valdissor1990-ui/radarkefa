@@ -151,20 +151,24 @@ private fun Root() {
                 return
             }
             Log.info("ui", "loc ok")
-            val n = withContext(Dispatchers.IO) {
+            val (n, fallback) = withContext(Dispatchers.IO) {
                 try {
                     val raw = Api.nearby(loc.first, loc.second)
-                    LocalHub.augment(raw, loc.first, loc.second)
+                    LocalHub.augment(raw, loc.first, loc.second) to false
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    // Причина без координат и cookie: только код или класс ошибки.
+                    Log.warn("ui", "nearby failed: ${(e as? ApiException)?.code ?: e::class.simpleName}")
                     // Диспетчер недоступен: личный замер всё равно показываем.
-                    LocalHub.localOnly(loc.first, loc.second, Config.RADIUS_KM) ?: throw e
+                    (LocalHub.localOnly(loc.first, loc.second, Config.RADIUS_KM) ?: throw e) to true
                 }
             }
-            if (n.probe == null) nearbyMsg = "Диспетчер недоступен: только личный замер"
+            if (fallback) nearbyMsg = "Диспетчер недоступен: только личный замер"
             nearby = n
             Log.info("ui", "nearby here=${n.here.size} ring=${n.ring.size} pending=${n.pending}")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             nearbyMsg = e.message
             Log.error("ui", "nearby failed", e)
