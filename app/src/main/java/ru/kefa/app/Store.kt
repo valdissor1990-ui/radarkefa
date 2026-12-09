@@ -22,7 +22,11 @@ object Store {
     var deviceKey: String?
         // Старые записи лежат открытым текстом: open вернёт null, отдаём как есть.
         get() = p.getString("deviceKey", null)?.let { Crypto.open(it) ?: it }
-        set(v) = p.edit().putString("deviceKey", v?.let { s -> runCatching { Crypto.seal(s) }.getOrElse { s } }).apply()
+        // При сбое keystore не пишем plaintext: устройство просто перерегистрируется.
+        set(v) {
+            if (v == null) return
+            runCatching { Crypto.seal(v) }.getOrNull()?.let { p.edit().putString("deviceKey", it).apply() }
+        }
 
     var tariff: String
         get() = p.getString("tariff", "") ?: ""
@@ -57,6 +61,8 @@ object Store {
         if (c.isBlank() || u.isBlank()) return false
         cookie = c
         userId = u
+        // Не удаляем файлы, если cookie не записалась (сбой keystore): импорт можно повторить.
+        if (cookie != c) return false
         // Одноразовый импорт: после «Стереть» cookie не должна воскресать из файла.
         java.io.File(dir, "cookie.txt").delete()
         java.io.File(dir, "userid.txt").delete()

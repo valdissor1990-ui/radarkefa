@@ -27,6 +27,7 @@ data class LocalMeasure(
  * Локальный источник кэфа: точка водителя и 4 луча за один круг.
  * Кэш — по точке (~100 м) и аккаунту, TTL 90 с.
  * Backoff включают только 429, капча и 5xx; 401/403 дают статус «сессия истекла».
+ * Неожиданные RuntimeException пробрасываются: вызывающий обязан ловить их сам.
  *
  * shortcut: monitor держится на время сети; вызывать только из IO-потока.
  */
@@ -87,6 +88,8 @@ class LocalSource(
                     ring += cells(cookie, userId, dLat, dLon, at)
                 } catch (e: Exception) {
                     transient(e)
+                    // 404 внутри бокса — просто нет данных по лучу; круг продолжаем.
+                    if (e is ApiError && e.code == 404) continue
                     note = noteOf(e)
                     if (rateLimited(e)) {
                         limited = true
@@ -128,7 +131,7 @@ class LocalSource(
         e is ApiError && (e.code == 429 || e.code >= 500 || e.message == "captcha")
 
     private fun Exception.isClientMiss(): Boolean =
-        this is ApiError && (code == 401 || code == 403 || code == 404)
+        this is ApiError && (code == 401 || code == 403)
 
     private fun noteOf(e: Exception): String = when {
         e is ApiError && (e.code == 401 || e.code == 403) -> "сессия истекла"

@@ -248,11 +248,50 @@ class LocalSourceTest {
     @Test
     fun `луч вне района пропускается без ошибки`() {
         val s = source()
-        val m = s.measure("c", "u", 56.82, 40.97)
+        // 56.8205 внутри бокса южного якоря, но луч на юг (56.8115) уже за границей.
+        val m = s.measure("c", "u", 56.8205, 40.97)
         assertEquals(4, calls)
         assertEquals(2, m.here.size)
         assertEquals(6, m.ring.size)
         assertNull(m.error)
+    }
+
+    @Test
+    fun `404 на луче не обрывает круг и не считается ошибкой`() {
+        var n = 0
+        val s = LocalSource(
+            provider = { _, _, _, _ ->
+                n++
+                if (n == 2) throw ApiError("routestats 404", 404)
+                mapOf("econom" to first, "comfort" to second)
+            },
+            now = { clock },
+            backoff = Backoff(jitterMs = { it }),
+        )
+        val m = s.measure("c", "u", lat, lon)
+        assertEquals(5, n)
+        assertEquals(6, m.ring.size)
+        assertNull(m.error)
+    }
+
+    @Test
+    fun `при сбое отдаётся свежий кэш с пометкой ошибки`() {
+        val s = source()
+        s.measure("c", "u", lat, lon)
+        fail = ApiError("429", 429)
+        clock += 90_000
+        val m = s.measure("c", "u", lat, lon)
+        assertTrue(m.cached)
+        assertEquals("429", m.error)
+        assertEquals(2, m.here.size)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `неожиданное исключение провайдера пробрасывается`() {
+        LocalSource(
+            provider = { _, _, _, _ -> throw IllegalStateException("boom") },
+            now = { clock },
+        ).measure("c", "u", lat, lon)
     }
 
     @Test
