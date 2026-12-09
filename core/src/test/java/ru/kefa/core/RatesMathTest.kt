@@ -1,4 +1,4 @@
-package ru.kefa.dispatch
+package ru.kefa.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -65,5 +65,18 @@ class RatesMathTest {
         }
         assertTrue(!Config.inArea(39.237, -123.150))
         assertTrue(!Config.inArea(57.5, 40.9739))
+    }
+
+    @Test
+    fun `пустые значения и число в parseNum`() {
+        assertNull(RatesMath.parseNum(null, false))
+        assertNull(RatesMath.parseNum(org.json.JSONObject.NULL, false))
+        assertEquals(2.5, RatesMath.parseNum(2.5, false)!!, 0.001)
+    }
+
+    @Test
+    fun `надбавка без дистанции и минимума не считается`() {
+        assertNull(RatesMath.extraRub(15.0, 7.0, 13.0, 6.0, null, 1.15, null, null))
+        assertEquals(9, RatesMath.extraRub(15.0, 7.0, 13.0, 6.0, 70.0, 1.13, null, null))
     }
 }

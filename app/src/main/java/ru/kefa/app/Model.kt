@@ -1,6 +1,7 @@
 package ru.kefa.app
 
 import org.json.JSONObject
+import ru.kefa.core.model.Source
 
 data class Cell(
     val id: String,
@@ -17,6 +18,8 @@ data class Cell(
     val ageSec: Long?,
     val baseVersion: String?,
     val lastError: String?,
+    val source: Source = Source.DISPATCH,
+    val observedAtMs: Long? = null,
 )
 
 data class Sector(val dir: String, val bearing: Int, val distanceKm: Double, val cells: List<Cell>)
@@ -88,6 +91,8 @@ object Parse {
             ageSec = l(z, "ageSec"),
             baseVersion = s(z, "baseVersion"),
             lastError = s(z, "lastError"),
+            source = if (z.optString("source", "dispatch").equals("local", ignoreCase = true)) Source.LOCAL else Source.DISPATCH,
+            observedAtMs = (l(z, "observedAtMs") ?: l(z, "measuredAt"))?.takeIf { it > 0 },
         )
     }
 

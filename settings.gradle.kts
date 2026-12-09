@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "Kefa"
 include(":app")
 include(":dispatch")
+include(":core")
