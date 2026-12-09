@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -213,7 +214,7 @@ private fun Root() {
     Scaffold(
         containerColor = Dark.background,
         topBar = {
-            Column(Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 0.dp)) {
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp, 12.dp, 16.dp, 0.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Кэф", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD54A))
@@ -515,7 +516,6 @@ private fun ServerTab(snapshot: Snapshot?, error: String?, loading: Boolean, onC
             Text(state.first, fontSize = 13.sp, color = state.second, fontWeight = FontWeight.SemiBold)
         }
         Text("Секторов с данными: $sectorsWithData из 20", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
-        Text("Кэфов в снимке: ${snapshot?.cells?.size ?: 0}", fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
         if (updated != null) Text("Снимок: ${ago(now - updated)} назад", fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
         val reportAt = Store.lastReportAt
         Text(

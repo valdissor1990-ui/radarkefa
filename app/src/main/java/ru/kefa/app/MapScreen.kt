@@ -137,16 +137,23 @@ fun MapScreen(
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
-        Row(
-            Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+                .background(Color(0xE6101214), RoundedCornerShape(24.dp)),
         ) {
-            Config.tariffs.forEach { t ->
-                FilterChip(
-                    selected = tariff == t.id,
-                    onClick = { onTariff(t.id) },
-                    label = { Text(t.name) },
-                )
+            Row(
+                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Config.tariffs.forEach { t ->
+                    FilterChip(
+                        selected = tariff == t.id,
+                        onClick = { onTariff(t.id) },
+                        label = { Text(t.name) },
+                    )
+                }
             }
         }
 
