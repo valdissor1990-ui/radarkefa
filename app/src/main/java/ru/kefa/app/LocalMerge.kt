@@ -20,6 +20,13 @@ object LocalHub {
         if (!Store.localReady) return null
         return try {
             val m = source.measure(Store.cookie, Store.userId, lat, lon)
+            Store.sessionAt = System.currentTimeMillis()
+            Store.sessionState = when {
+                m.error == null -> "ok"
+                m.error == "сессия истекла" -> "auth"
+                m.error == "пауза после лимита" || m.error == "429" -> "limit"
+                else -> "error"
+            }
             if (!m.cached) report(m, lat, lon)
             m
         } catch (e: CancellationException) {

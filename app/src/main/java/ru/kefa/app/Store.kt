@@ -98,6 +98,19 @@ object Store {
         get() = p.getString("lastReportSector", null)
         set(v) = p.edit().putString("lastReportSector", v).apply()
 
+    var lastLogLine: String?
+        get() = p.getString("lastLogLine", null)
+        set(v) = p.edit().putString("lastLogLine", v).apply()
+
+    /** ok / auth / limit / error / none — последний ответ Яндекса. */
+    var sessionState: String
+        get() = p.getString("sessionState", "none") ?: "none"
+        set(v) = p.edit().putString("sessionState", v).apply()
+
+    var sessionAt: Long
+        get() = p.getLong("sessionAt", 0L)
+        set(v) = p.edit().putLong("sessionAt", v).apply()
+
     /** dev: живые данные через adb push в files/ — короче, чем вставлять 2 КБ cookie в поле. */
     fun importDevFiles(dir: java.io.File): Boolean {
         val c = runCatching { java.io.File(dir, "cookie.txt").readText().trim() }.getOrNull().orEmpty()

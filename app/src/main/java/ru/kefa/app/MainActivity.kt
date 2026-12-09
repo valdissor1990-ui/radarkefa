@@ -322,10 +322,19 @@ private fun Root() {
                             sessionMsg = withContext(Dispatchers.IO) {
                                 runCatching {
                                     val n = Yandex.routestats(cookie, uid, Config.zones[0].lat, Config.zones[0].lon).size
+                                    Store.sessionState = "ok"
+                                    Store.sessionAt = System.currentTimeMillis()
                                     "Сессия жива, тарифов: $n"
                                 }.getOrElse {
-                                    Log.warn("local", "session check: ${it.message}")
-                                    "Ошибка: ${it.message}"
+                                    val msg = it.message ?: "ошибка"
+                                    Store.sessionState = when {
+                                        msg.contains("429") -> "limit"
+                                        msg.contains("401") || msg.contains("403") -> "auth"
+                                        else -> "error"
+                                    }
+                                    Store.sessionAt = System.currentTimeMillis()
+                                    Log.warn("local", "session check: $msg")
+                                    "Ошибка: $msg"
                                 }
                             }
                         }
@@ -547,6 +556,24 @@ private fun Settings(
         )
         Button(onClick = onSave, modifier = Modifier.padding(top = 8.dp)) { Text("Сохранить и подключиться") }
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+        Text("Яндекс", fontWeight = FontWeight.Bold)
+        Text(
+            if (Store.localReady) "Вошёл: ${maskUser(Store.userId)}" else "Не вошёл",
+            fontSize = 13.sp,
+            color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Text(sessionText(), fontSize = 11.sp, color = sessionColor(), modifier = Modifier.padding(top = 2.dp))
+        val reportAt = Store.lastReportAt
+        Text(
+            "Передача кэфа: " + if (reportAt > 0) {
+                "да, ${ago(System.currentTimeMillis() - reportAt)} назад (${Store.lastReportSector ?: "—"})"
+            } else "нет",
+            fontSize = 11.sp,
+            color = Color(0xFFB8C0CC),
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
         Text("Приложение", fontWeight = FontWeight.Bold)
         Text("Версия ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", fontSize = 12.sp, color = Color(0xFFB8C0CC))
         Text("Устройство: ${Store.deviceId ?: "не зарегистрировано"}", fontSize = 11.sp, color = Color(0xFFB8C0CC))
@@ -697,4 +724,21 @@ private fun ago(ms: Long): String {
         s < 3600 -> "${s / 60} мин"
         else -> "${s / 3600} ч"
     }
+}
+
+private fun maskUser(id: String): String = if (id.length <= 4) "***" else "***${id.takeLast(4)}"
+
+private fun sessionText(): String = when (Store.sessionState) {
+    "ok" -> "Признаков блокировки нет (последний ответ 200)"
+    "auth" -> "Аккаунт отклонён (401/403)"
+    "limit" -> "Лимит запросов (429)"
+    "error" -> "Ошибка сети или ответа"
+    else -> "Сессия не проверена"
+}
+
+private fun sessionColor(): Color = when (Store.sessionState) {
+    "ok" -> Color(0xFF7ED99A)
+    "auth" -> Color(0xFFFF6B6B)
+    "limit", "error" -> Color(0xFFFFB74D)
+    else -> Color(0xFF8A93A0)
 }

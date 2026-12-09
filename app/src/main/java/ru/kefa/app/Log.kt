@@ -55,7 +55,17 @@ object Log {
         return out.takeLast(maxLines)
     }
 
-    fun pendingPayload(): List<String> = tail(400)
+    fun pendingPayload(): List<String> = tail(400).map(::sanitize)
+
+    private val secret = Regex("""(?i)\b(session_id|sessionid2|yandexuid|authorization|cookie|x-device-key)\s*[=:]\s*[^;\s]+""")
+    private val hex64 = Regex("""\b[0-9a-fA-F]{64}\b""")
+    private val coord = Regex("""-?\d{1,2}\.\d{4,}""")
+
+    /** Убирает из журнала cookie, токены, HMAC и точные координаты перед отправкой. */
+    fun sanitize(line: String): String =
+        secret.replace(line, "$1=<hidden>")
+            .replace(hex64, "<hex>")
+            .replace(coord, "<coord>")
 
     fun sizeBytes(): Long = runCatching { File(dir, "app.log").length() }.getOrDefault(0)
 }

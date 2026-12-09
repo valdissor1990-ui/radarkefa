@@ -8,6 +8,12 @@ class DeviceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
     override suspend fun doWork(): Result = runCatching {
         val snap = Sync.once()
         Log.info("sync", "cells=${snap.cells.size} stale=${snap.stale}")
+        val lines = Log.pendingPayload()
+        if (lines.isNotEmpty() && lines.lastOrNull() != Store.lastLogLine) {
+            val sent = Api.sendLogs(lines)
+            Log.info("logs", "sent=$sent")
+            Store.lastLogLine = Log.tail(1).lastOrNull()
+        }
         Result.success()
     }.getOrElse {
         Log.warn("sync", "failed: ${it.message}")
