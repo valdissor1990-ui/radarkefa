@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,10 +23,12 @@ class DispatchService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var server: HttpServer? = null
     private var loop: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Store.init(this)
         startForeground(1, notification())
+        holdWakeLock()
         if (server == null) {
             val http = HttpServer(Store.port)
             val started = runCatching { http.start() }
@@ -53,10 +56,20 @@ class DispatchService : Service() {
         loop = null
         server?.stop()
         server = null
+        runCatching { wakeLock?.release() }
+        wakeLock = null
         Store.running = false
         scope.cancel()
         Log.info("service", "остановлен")
         super.onDestroy()
+    }
+
+    /** Постоянный WakeLock: Doze не должен рвать цикл опроса и сокеты. */
+    private fun holdWakeLock() {
+        val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kefa:dispatch")
+            .also { wakeLock = it }
+        if (!lock.isHeld) lock.acquire()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

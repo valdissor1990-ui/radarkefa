@@ -7,6 +7,7 @@ class DispatchApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
+        Logs.init(filesDir)
         importSeed()
         Log.info("app", "старт диспетчера")
     }

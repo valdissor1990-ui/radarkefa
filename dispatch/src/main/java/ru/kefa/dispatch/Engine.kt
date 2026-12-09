@@ -9,9 +9,12 @@ import ru.kefa.core.ApiError
 import ru.kefa.core.Config
 import ru.kefa.core.Rates
 import ru.kefa.core.RatesMath
+import ru.kefa.core.Sectors
 import ru.kefa.core.Tariff
 import ru.kefa.core.Yandex
 import ru.kefa.core.Zone
+import ru.kefa.core.report.DriverReport
+import ru.kefa.core.report.ReportAggregator
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -102,6 +105,13 @@ object Engine {
 
     private val requestTimes = ArrayDeque<Long>()
 
+    private val reports = ReportAggregator()
+    private val reportTimes = ConcurrentHashMap<String, Long>()
+    private var sectorCursor = 0
+
+    @Volatile var reportsAccepted = 0L
+    @Volatile var reportsRejected = 0L
+
     fun health(): JSONObject = JSONObject()
         .put("ok", true)
         .put("updatedAt", lastPassAt)
@@ -117,6 +127,11 @@ object Engine {
         .put("pointsCached", points.size)
         .put("baseVersion", baseVersion)
         .put("lastError", lastError ?: JSONObject.NULL)
+        .put("sectors", Sectors.all.size)
+        .put("reportCells", reports.cellCount())
+        .put("reportsAccepted", reportsAccepted)
+        .put("reportsRejected", reportsRejected)
+        .put("logLines", Logs.acceptedLines)
 
     /** Один цикл: якоря, затем очередь точек. */
     suspend fun pass() = mutex.withLock {
@@ -130,7 +145,12 @@ object Engine {
         val started = System.currentTimeMillis()
         var ok = 0
         var failed = 0
-        for (zone in Config.zones) {
+        val allSectors = Sectors.all
+        val from = sectorCursor % allSectors.size
+        val batch = (0 until Config.SECTORS_PER_PASS).map { allSectors[(from + it) % allSectors.size] }
+        sectorCursor = (from + Config.SECTORS_PER_PASS) % allSectors.size
+        for (sector in batch) {
+            val zone = Zone(sector.id, sector.name, sector.centerLat, sector.centerLon)
             try {
                 takeBudget()
                 val rates = Yandex.routestats(cookie, userId, zone.lat, zone.lon)
@@ -164,6 +184,7 @@ object Engine {
 
         drainPointsLocked(cookie, userId, Config.QUEUE_PER_PASS)
         evictPointsLocked()
+        reports.prune(System.currentTimeMillis())
     }
 
     private fun takeBudget() {
@@ -339,7 +360,73 @@ object Engine {
                 }
             })
             .put("keyState", keyState)
+            .put("sectors", sectorsJson())
             .put("zones", arr)
+    }
+
+    /** По каждому сектору и тарифу: замер диспетчера и данные водителей раздельно. */
+    private fun sectorsJson(): JSONArray {
+        val now = System.currentTimeMillis()
+        val arr = JSONArray()
+        for (sector in Sectors.all) {
+            for (t in Config.tariffs) {
+                val d = cells["${sector.id}:${t.id}"]?.takeIf { it.kef != null }
+                val drivers = reports.summary(sector.id, t.id, now)
+                if (d == null && drivers == null) continue
+                arr.put(
+                    JSONObject()
+                        .put("id", sector.id)
+                        .put("name", sector.name)
+                        .put("lat", sector.centerLat)
+                        .put("lon", sector.centerLon)
+                        .put("tariff", t.id)
+                        .put(
+                            "dispatch", d?.let {
+                                JSONObject()
+                                    .put("kef", it.kef!!)
+                                    .put("extraRub", it.extraRub ?: JSONObject.NULL)
+                                    .put("measuredAt", it.measuredAt)
+                            } ?: JSONObject.NULL
+                        )
+                        .put(
+                            "drivers", drivers?.let {
+                                JSONObject()
+                                    .put("kef", it.kef)
+                                    .put("extraRub", it.extraRub ?: JSONObject.NULL)
+                                    .put("observedAtMs", it.observedAtMs)
+                                    .put("count", it.count)
+                            } ?: JSONObject.NULL
+                        )
+                )
+            }
+        }
+        return arr
+    }
+
+    /** Report водителя: координаты сразу превращаются в сектор и не сохраняются. */
+    fun report(deviceId: String, body: JSONObject): Pair<Int, JSONObject> {
+        val now = System.currentTimeMillis()
+        val lat = body.optDouble("lat", Double.NaN)
+        val lon = body.optDouble("lon", Double.NaN)
+        val sector = Sectors.of(lat, lon) ?: return reject(400, "outside city")
+        val tariff = body.optString("tariff")
+        if (Config.tariffs.none { it.id == tariff }) return reject(400, "unknown tariff")
+        if (!body.has("observedAtMs")) return reject(400, "observedAtMs required")
+        val kef = body.optDouble("kef", Double.NaN)
+        val extraRub = if (body.has("extraRub") && !body.isNull("extraRub")) body.optInt("extraRub") else null
+        if (now - (reportTimes[deviceId] ?: 0L) < REPORT_MIN_INTERVAL_MS) return reject(429, "too often")
+        val observedAtMs = body.optLong("observedAtMs", 0L)
+        val added = reports.add(DriverReport(sector.id, tariff, kef, extraRub, observedAtMs, deviceId), now)
+        if (!added) return reject(400, "invalid report")
+        reportTimes[deviceId] = now
+        reportsAccepted++
+        Log.info("report", "принят ${sector.id} $tariff от $deviceId")
+        return 200 to JSONObject().put("accepted", true).put("sector", sector.id)
+    }
+
+    private fun reject(code: Int, msg: String): Pair<Int, JSONObject> {
+        reportsRejected++
+        return code to JSONObject().put("accepted", false).put("error", msg)
     }
 
     // --- устройства водителей ---
@@ -378,4 +465,6 @@ object Engine {
         commands.computeIfAbsent(deviceId) { mutableListOf() }.add(cmd)
         Log.info("cmd", "в очередь $deviceId: $type")
     }
+
+    private const val REPORT_MIN_INTERVAL_MS = 60_000L
 }

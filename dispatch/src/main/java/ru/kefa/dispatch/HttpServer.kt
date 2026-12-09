@@ -126,10 +126,25 @@ class HttpServer(private val port: Int) {
                 respond(out, 200, JSONObject().put("ok", true).toString())
             }
 
-            path == "/api/logs" -> {
+            path == "/api/logs" && method == "POST" -> {
                 if (!Engine.authorized(deviceId, deviceKey)) return respond(out, 401, error("unknown device"))
-                Log.info("logs", "водитель прислал журнал")
-                respond(out, 200, JSONObject().put("accepted", 0).toString())
+                val req = runCatching { JSONObject(body) }.getOrNull()
+                    ?: return respond(out, 400, error("bad json"))
+                val entries = req.optJSONArray("entries")
+                val lines = buildList {
+                    if (entries != null) for (i in 0 until entries.length()) add(entries.optString(i))
+                }
+                val accepted = Logs.append(deviceId!!, lines)
+                Log.info("logs", "водитель прислал журнал: $accepted строк")
+                respond(out, 200, JSONObject().put("accepted", accepted).toString())
+            }
+
+            path == "/api/report" && method == "POST" -> {
+                if (!Engine.authorized(deviceId, deviceKey)) return respond(out, 401, error("unknown device"))
+                val req = runCatching { JSONObject(body) }.getOrNull()
+                    ?: return respond(out, 400, error("bad json"))
+                val (code, json) = Engine.report(deviceId!!, req)
+                respond(out, code, json.toString())
             }
 
             path == "/api/app/latest" -> respond(out, 404, error("not found"))
@@ -179,6 +194,7 @@ class HttpServer(private val port: Int) {
         400 -> "Bad Request"
         401 -> "Unauthorized"
         404 -> "Not Found"
+        429 -> "Too Many Requests"
         500 -> "Internal Server Error"
         else -> "OK"
     }
