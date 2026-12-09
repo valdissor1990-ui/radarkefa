@@ -589,8 +589,10 @@ private fun Settings(
                     TextButton(onClick = {
                         Store.cookie = ""
                         Store.userId = ""
-                        CookieManager.getInstance().removeAllCookies(null)
-                        CookieManager.getInstance().flush()
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.removeAllCookies { cm.flush() }
+                        }
                         cookie = ""
                         uid = ""
                         authMsg = "Сессия удалена"

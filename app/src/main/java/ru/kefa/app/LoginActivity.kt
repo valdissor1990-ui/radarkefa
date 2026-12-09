@@ -130,7 +130,7 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("Загружаю Яндекс…") }
     var busy by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf(false) }
+    var pendingUrl by remember { mutableStateOf<String?>(null) }
     var finished by remember { mutableStateOf(false) }
     val web = remember {
         WebView(ctx).apply {
@@ -140,25 +140,27 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            if (restore) restoreCookies(Store.cookie)
         }
     }
 
-    suspend fun clearWeb(): Boolean = suspendCancellableCoroutine { cont ->
+    suspend fun wipe(): Boolean = suspendCancellableCoroutine { cont ->
         val cm = CookieManager.getInstance()
         cm.removeAllCookies { ok ->
             cm.flush()
             val left = cm.getCookie("https://yandex.ru").orEmpty() + cm.getCookie("https://taxi.yandex.ru").orEmpty()
-            val clean = ok == true && left.isEmpty()
-            Log.info("auth", "webview cleared=$clean")
-            cont.resume(clean)
+            if (cont.isActive) cont.resume(ok == true && left.isEmpty())
         }
     }
+
+    // Колбэк removeAllCookies может не прийти: без таймаута результат входа теряется.
+    suspend fun clearSafe(): Boolean =
+        runCatching { withTimeoutOrNull(3000) { wipe() } }.getOrNull() == true
 
     suspend fun finish(msg: String) {
         if (finished) return
         finished = true
-        val clean = clearWeb()
+        val clean = clearSafe()
+        Log.info("auth", "webview cleared=$clean")
         onDone(if (clean) msg else "$msg (WebView не очистился)")
     }
 
@@ -178,6 +180,7 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
             finish("Не нашёл userId в сессии Яндекса. Войдите заново.")
             return
         }
+        if (finished) return
         Store.cookie = cookie
         if (Store.cookie != cookie) {
             Log.warn("auth", "cookie seal failed")
@@ -204,8 +207,12 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
                     e.message?.contains("captcha") == true ->
                         // Капчу решают в этом же WebView: не закрываем и не чистим куки раньше времени.
                         status = "Яндекс просит капчу: пройдите её на странице и нажмите «Проверить снова»."
-                    (e as? ApiError)?.code == 401 || (e as? ApiError)?.code == 403 ->
-                        finish("Сессия сохранена, но Яндекс её не принял (${e.message}). Войдите заново.")
+                    (e as? ApiError)?.code == 401 || (e as? ApiError)?.code == 403 -> {
+                        // Мёртвую пару не оставляем: иначе замеры молча ходят с мёртвой cookie.
+                        Store.cookie = ""
+                        Store.userId = ""
+                        finish("Сессия не принята Яндексом (${e.message}). Войдите заново.")
+                    }
                     else -> finish("Сессия сохранена, проверка не прошла: ${e.message}")
                 }
             },
@@ -215,7 +222,7 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
     fun handle(url: String) {
         if (finished) return
         if (busy) {
-            pending = true
+            pendingUrl = url
             return
         }
         busy = true
@@ -229,18 +236,19 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
                 Log.warn("auth", "capture failed: ${e::class.simpleName}")
             } finally {
                 busy = false
-                if (pending && !finished) {
-                    pending = false
-                    handle(web.url.orEmpty())
-                }
+                val next = pendingUrl
+                pendingUrl = null
+                if (next != null && !finished) handle(next)
             }
         }
     }
 
     BackHandler(enabled = !finished) {
+        if (finished) return@BackHandler
         finished = true
         scope.launch {
-            clearWeb()
+            val clean = clearSafe()
+            Log.info("auth", "webview cleared=$clean")
             onCancel()
         }
     }
@@ -260,7 +268,14 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(status, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.weight(1f))
-            TextButton(onClick = { handle(web.url.orEmpty()) }, enabled = !busy) { Text("Проверить снова") }
+            TextButton(
+                onClick = {
+                    val url = web.url.orEmpty()
+                    if (isTaxiHost(url)) handle(url)
+                    else status = "Дождитесь перехода на taxi.yandex.ru или войдите заново."
+                },
+                enabled = !busy,
+            ) { Text("Проверить снова") }
         }
         AndroidView(factory = { web }, modifier = Modifier.weight(1f))
     }
@@ -270,6 +285,9 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
                 handle(url)
             }
         }
+        // Сначала стираем остатки прошлой сессии, только потом возвращаем сохранённую.
+        runCatching { withTimeoutOrNull(3000) { wipe() } }
+        if (restore) restoreCookies(Store.cookie)
         web.loadUrl(
             if (restore) "https://taxi.yandex.ru/"
             else "https://passport.yandex.ru/auth?retpath=https%3A%2F%2Ftaxi.yandex.ru%2F"
