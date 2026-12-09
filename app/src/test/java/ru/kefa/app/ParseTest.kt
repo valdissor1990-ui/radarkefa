@@ -65,6 +65,12 @@ class ParseTest {
         assertNull(s.cells[1].observedAtMs)
     }
 
+    @Test fun sourceIsCaseInsensitive() {
+        val s = Parse.snapshot("""{"zones":[{"id":"a","source":"LOCAL"},{"id":"b","source":"Local"}]}""")
+        assertEquals(Source.LOCAL, s.cells[0].source)
+        assertEquals(Source.LOCAL, s.cells[1].source)
+    }
+
     @Test fun manifestRequiresHashAndCode() {
         val good = Parse.manifest("""{"versionCode":5,"versionName":"1.0.5","url":"https://x/app.apk","sha256":"${"a".repeat(64)}","size":10,"mandatory":true}""")
         assertEquals(5, good?.versionCode)
