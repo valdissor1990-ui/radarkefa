@@ -11,10 +11,13 @@ import ru.kefa.core.model.Source
 
 class LocalMergeTest {
     private val now = 1_000_000L
-    private val cellId = "p56.999_40.974:econom"
+    private val lat = 56.9999
+    private val lon = 40.9739
+    private val point = Config.pointId(lat, lon)
+    private val cellId = "$point:econom"
 
     private fun dispatch(k: Double, rub: Int, at: Long) = Cell(
-        id = "p56.999_40.974",
+        id = point,
         name = "Точка",
         tariff = "econom",
         tariffName = "Эконом",
@@ -47,10 +50,10 @@ class LocalMergeTest {
 
     private fun nearby(c: Cell) = Nearby(null, 1.0, listOf(c), emptyList(), 0, false)
 
+    private fun apply(n: Nearby, m: LocalMeasure) = LocalMerge.apply(n, m, lat, lon, 1.0, now)
+
     @Test
     fun `без диспетчера строится точка и лучи`() {
-        val lat = 56.9999
-        val lon = 40.9739
         val (dLat, dLon) = Config.destPoint(lat, lon, 0.0, 1.0)
         val north = Config.pointId(dLat, dLon)
         val m = LocalMeasure(
@@ -68,22 +71,20 @@ class LocalMergeTest {
 
     @Test
     fun `пустой локальный замер не строит ответ`() {
-        assertNull(LocalMerge.localNearby(LocalMeasure(emptyList(), emptyList(), false), 56.9999, 40.9739, 1.0, now))
+        assertNull(LocalMerge.localNearby(LocalMeasure(emptyList(), emptyList(), false), lat, lon, 1.0, now))
     }
 
     @Test
     fun `без локального замера ответ не меняется`() {
         val n = nearby(dispatch(1.0, 0, now - 10_000))
-        val out = LocalMerge.apply(n, LocalMeasure(emptyList(), emptyList(), false), now)
-        assertEquals(n, out)
+        assertEquals(n, apply(n, LocalMeasure(emptyList(), emptyList(), false)))
     }
 
     @Test
     fun `расхождение даёт диапазон рублей`() {
-        val out = LocalMerge.apply(
+        val out = apply(
             nearby(dispatch(1.0, 0, now - 10_000)),
             LocalMeasure(listOf(local(1.5, 100, now - 5_000)), emptyList(), false),
-            now,
         )
         val c = out.here.single()
         assertEquals(0, c.lowRub)
@@ -94,10 +95,9 @@ class LocalMergeTest {
 
     @Test
     fun `совпадающий свежий локальный замер выбирается`() {
-        val out = LocalMerge.apply(
+        val out = apply(
             nearby(dispatch(1.0, 0, now - 10_000)),
             LocalMeasure(listOf(local(1.02, 10, now - 5_000)), emptyList(), false),
-            now,
         )
         val c = out.here.single()
         assertEquals(Source.LOCAL, c.source)
@@ -108,15 +108,46 @@ class LocalMergeTest {
 
     @Test
     fun `просроченный локальный замер остаётся за диспетчером`() {
-        val out = LocalMerge.apply(
+        val out = apply(
             nearby(dispatch(1.0, 0, now - 10_000)),
             LocalMeasure(listOf(local(1.4, 80, now - 200_000)), emptyList(), false),
-            now,
         )
         val c = out.here.single()
         assertEquals(Source.DISPATCH, c.source)
         assertEquals("диспетчер", c.mergeNote)
         assertNull(c.lowRub)
         assertEquals(0, c.extraRub)
+    }
+
+    @Test
+    fun `возраст считается по выбранному источнику`() {
+        val invalidLocal = local(1.0, 0, now - 1_000).copy(k = null, status = ObservationStatus.OUTLIER)
+        val out = apply(
+            nearby(dispatch(1.0, 0, now - 170_000)),
+            LocalMeasure(listOf(invalidLocal), emptyList(), false),
+        )
+        val c = out.here.single()
+        assertEquals(Source.DISPATCH, c.source)
+        assertEquals(170L, c.ageSec)
+    }
+
+    @Test
+    fun `локальные лучи заполняют пустые сектора диспетчера`() {
+        val (dLat, dLon) = Config.destPoint(lat, lon, 0.0, 1.0)
+        val north = Config.pointId(dLat, dLon)
+        val n = Nearby(null, 1.0, emptyList(), listOf(Sector("С", 0, 1.0, emptyList())), 4, false)
+        val ringObs = local(1.0, 0, now).copy(cellId = "$north:econom")
+        val out = apply(n, LocalMeasure(emptyList(), listOf(ringObs), false))
+        assertEquals(1, out.ring.single().cells.size)
+        assertEquals(Source.LOCAL, out.ring.single().cells.single().source)
+        assertEquals("локально", out.ring.single().cells.single().mergeNote)
+    }
+
+    @Test
+    fun `пустая точка диспетчера дополняется локальной`() {
+        val n = Nearby(null, 1.0, emptyList(), emptyList(), 0, false)
+        val out = apply(n, LocalMeasure(listOf(local(1.0, 0, now)), emptyList(), false))
+        assertEquals(1, out.here.size)
+        assertEquals("локально", out.here.single().mergeNote)
     }
 }

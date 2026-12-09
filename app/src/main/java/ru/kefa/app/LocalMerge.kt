@@ -9,15 +9,20 @@ import ru.kefa.core.model.Observation
 import ru.kefa.core.model.ObservationStatus
 import ru.kefa.core.model.Source
 import java.util.Locale
-
-/** Подмешивает личный замер водителя к ответу диспетчера. */
+import kotlinx.coroutines.CancellationException/** Подмешивает личный замер водителя к ответу диспетчера. */
 object LocalHub {
     private val source = LocalSource()
 
     /** Сеть идёт здесь: вызывать только из Dispatchers.IO. */
     private fun measure(lat: Double, lon: Double): LocalMeasure? {
         if (!Store.localReady) return null
-        return runCatching { source.measure(Store.cookie, Store.userId, lat, lon) }.getOrNull()
+        return try {
+            source.measure(Store.cookie, Store.userId, lat, lon)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /**
@@ -26,7 +31,7 @@ object LocalHub {
      */
     fun augment(n: Nearby, lat: Double, lon: Double): Nearby {
         val m = measure(lat, lon) ?: return n
-        return LocalMerge.apply(n, m, System.currentTimeMillis())
+        return LocalMerge.apply(n, m, lat, lon, Config.RADIUS_KM, System.currentTimeMillis())
     }
 
     /** Диспетчер недоступен: показываем хотя бы личный замер. */
@@ -37,32 +42,46 @@ object LocalHub {
 }
 
 object LocalMerge {
-    fun apply(n: Nearby, m: LocalMeasure, now: Long): Nearby {
+    fun apply(n: Nearby, m: LocalMeasure, lat: Double, lon: Double, radiusKm: Double, now: Long): Nearby {
         if (m.here.isEmpty() && m.ring.isEmpty()) return n
         val local = (m.here + m.ring).associateBy { it.cellId }
-        return n.copy(
-            here = n.here.map { mergeCell(it, local[it.cellId], now) },
-            ring = n.ring.map { s -> s.copy(cells = s.cells.map { mergeCell(it, local[it.cellId], now) }) },
-        )
+        val here = n.here.map { mergeCell(it, local[it.cellId], now) }.toMutableList()
+        // Пустая точка диспетчера не должна скрывать уже полученный личный замер.
+        for (l in m.here) if (here.none { it.cellId == l.cellId }) here += l.toLocalCell(now)
+        val ring = if (n.ring.isEmpty()) {
+            localRing(m, lat, lon, radiusKm, now)
+        } else n.ring.map { s ->
+            val merged = s.cells.map { mergeCell(it, local[it.cellId], now) }
+            if (merged.isNotEmpty()) s.copy(cells = merged) else {
+                // Диспетчер поставил луч в очередь: показываем личные цифры этого луча.
+                val (dLat, dLon) = Config.destPoint(lat, lon, s.bearing.toDouble(), s.distanceKm)
+                val id = Config.pointId(dLat, dLon)
+                s.copy(cells = m.ring.filter { it.cellId.substringBeforeLast(':') == id }.map { it.toLocalCell(now) })
+            }
+        }
+        return n.copy(here = here, ring = ring)
     }
 
     /** Ответ без диспетчера: только точка и лучи личного замера. */
     fun localNearby(m: LocalMeasure, lat: Double, lon: Double, radiusKm: Double, now: Long): Nearby? {
         if (m.here.isEmpty() && m.ring.isEmpty()) return null
-        val byPoint = m.ring.groupBy { it.cellId.substringBeforeLast(':') }
-        val ring = Config.dirs(4).mapNotNull { (dir, bearing) ->
-            val (dLat, dLon) = Config.destPoint(lat, lon, bearing, radiusKm)
-            val cells = byPoint[Config.pointId(dLat, dLon)].orEmpty().map { it.toLocalCell(now) }
-            if (cells.isEmpty()) null else Sector(dir, bearing.toInt(), radiusKm, cells)
-        }
         return Nearby(
             probe = null,
             radiusKm = radiusKm,
             here = m.here.map { it.toLocalCell(now) },
-            ring = ring,
+            ring = localRing(m, lat, lon, radiusKm, now),
             pending = 0,
             degraded = true,
         )
+    }
+
+    private fun localRing(m: LocalMeasure, lat: Double, lon: Double, radiusKm: Double, now: Long): List<Sector> {
+        val byPoint = m.ring.groupBy { it.cellId.substringBeforeLast(':') }
+        return Config.dirs(4).mapNotNull { (dir, bearing) ->
+            val (dLat, dLon) = Config.destPoint(lat, lon, bearing, radiusKm)
+            val cells = byPoint[Config.pointId(dLat, dLon)].orEmpty().map { it.toLocalCell(now) }
+            if (cells.isEmpty()) null else Sector(dir, bearing.toInt(), radiusKm, cells)
+        }
     }
 
     private fun Observation.toLocalCell(now: Long): Cell = Cell(
@@ -95,25 +114,33 @@ object LocalMerge {
         val d = c.toObservation()
         val r = Merger.merge(l, d, now)
         if (r.status == MergeStatus.NO_DATA) return c.copy(mergeNote = "локально без данных")
-        val fresh = maxOf(l.observedAtMs, d.observedAtMs.takeIf { it > 0 } ?: 0L)
-        val age = ((now - fresh).coerceAtLeast(0L) / 1000).toInt()
+        // Возраст — по тому источнику, чьи цифры показаны; при расхождении консервативно старейший.
+        val shownAt = when (r.source) {
+            Source.LOCAL -> l.observedAtMs
+            Source.DISPATCH -> d.observedAtMs
+            null -> minOf(l.observedAtMs, d.observedAtMs)
+        }
+        val age = ((now - shownAt).coerceAtLeast(0L) / 1000).toInt()
         val note = when (r.status) {
             MergeStatus.DIVERGENT -> "расхождение"
             MergeStatus.LOCAL_ONLY -> "локально"
             MergeStatus.DISPATCH_ONLY -> "диспетчер"
             else -> if (r.source == Source.LOCAL) "локально" else "диспетчер"
         }
-        // При расхождении без рублей крупную цифру не выдумываем: остаётся база диспетчера.
-        val rub = r.highRub ?: c.extraRub
+        // Диапазон только когда рубли есть у обоих; иначе показываем известную цифру.
+        val rub = if (r.status == MergeStatus.DIVERGENT) r.highRub ?: l.extraRub ?: c.extraRub
+        else r.highRub ?: c.extraRub
         return c.copy(
             status = if (rub == null) c.status else "ok",
             kef = r.highK ?: c.kef,
             extraRub = rub,
             lowRub = if (r.status == MergeStatus.DIVERGENT) r.lowRub else null,
             highRub = if (r.status == MergeStatus.DIVERGENT) r.highRub else null,
+            perKm = if (r.source == Source.LOCAL) l.perKm ?: d.perKm else d.perKm ?: l.perKm,
+            perMin = if (r.source == Source.LOCAL) l.perMin ?: d.perMin else d.perMin ?: l.perMin,
             source = r.source ?: c.source,
-            observedAtMs = fresh.takeIf { it > 0 },
-            ageSec = if (fresh > 0) age.toLong() else c.ageSec,
+            observedAtMs = shownAt.takeIf { it > 0 },
+            ageSec = if (shownAt > 0) age.toLong() else c.ageSec,
             mergeNote = note,
         )
     }

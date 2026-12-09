@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -149,16 +150,19 @@ private fun Root() {
                 nearbyMsg = "Нет координат: включите геолокацию"
                 return
             }
-            Log.info("ui", "loc=${"%.3f".format(loc.first)},${"%.3f".format(loc.second)}")
+            Log.info("ui", "loc ok")
             val n = withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     val raw = Api.nearby(loc.first, loc.second)
                     LocalHub.augment(raw, loc.first, loc.second)
-                }.getOrElse { e ->
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
                     // Диспетчер недоступен: личный замер всё равно показываем.
-                    LocalHub.localOnly(loc.first, loc.second, 1.0) ?: throw e
+                    LocalHub.localOnly(loc.first, loc.second, Config.RADIUS_KM) ?: throw e
                 }
             }
+            if (n.probe == null) nearbyMsg = "Диспетчер недоступен: только личный замер"
             nearby = n
             Log.info("ui", "nearby here=${n.here.size} ring=${n.ring.size} pending=${n.pending}")
         } catch (e: Exception) {
