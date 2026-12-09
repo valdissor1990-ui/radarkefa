@@ -53,6 +53,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import ru.kefa.core.Config
+import ru.kefa.core.Yandex
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,6 +105,7 @@ private fun Root() {
     var tariff by remember { mutableStateOf(Store.tariff) }
     var manifest by remember { mutableStateOf<OtaManifest?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
+    var sessionMsg by remember { mutableStateOf<String?>(null) }
     var logLines by remember { mutableStateOf(Log.tail(300)) }
     var serverUrl by remember { mutableStateOf(Store.baseUrl) }
     var nearby by remember { mutableStateOf<Nearby?>(null) }
@@ -110,6 +113,13 @@ private fun Root() {
     var locating by remember { mutableStateOf(false) }
     var nearbyTries by remember { mutableIntStateOf(0) }
     val badSignature = Security.signatureMatches(ctx) == false
+
+    LaunchedEffect(Unit) {
+        if (BuildConfig.DEBUG && !Store.localReady && Store.importDevFiles(ctx.filesDir)) {
+            sessionMsg = "Импортированы cookie и userId из files/"
+            Log.info("local", "импортированы cookie и userId из files/")
+        }
+    }
 
     suspend fun refresh() {
         loading = true
@@ -294,7 +304,24 @@ private fun Root() {
                         }
                     },
                     onReset = { Store.resetDevice(); scope.launch { refresh() } },
+                    onCheckSession = { cookie, uid ->
+                        if (cookie.isBlank() || uid.isBlank()) {
+                            sessionMsg = "Заполни cookie и userId"
+                        } else scope.launch {
+                            sessionMsg = "Проверяю сессию…"
+                            sessionMsg = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val n = Yandex.routestats(cookie, uid, Config.zones[0].lat, Config.zones[0].lon).size
+                                    "Сессия жива, тарифов: $n"
+                                }.getOrElse {
+                                    Log.warn("local", "session check: ${it.message}")
+                                    "Ошибка: ${it.message}"
+                                }
+                            }
+                        }
+                    },
                     message = updateMsg,
+                    sessionMsg = sessionMsg,
                 )
             }
         }
@@ -484,8 +511,12 @@ private fun Settings(
     onSave: () -> Unit,
     onCheckUpdate: () -> Unit,
     onReset: () -> Unit,
+    onCheckSession: (String, String) -> Unit,
     message: String?,
+    sessionMsg: String?,
 ) {
+    var cookie by remember { mutableStateOf(Store.cookie) }
+    var uid by remember { mutableStateOf(Store.userId) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Сервер", fontWeight = FontWeight.Bold)
         OutlinedTextField(
@@ -505,7 +536,53 @@ private fun Settings(
             TextButton(onClick = onReset) { Text("Сбросить устройство") }
         }
         message?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 8.dp)) }
+        if (BuildConfig.DEBUG) {
+            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+            Text("Личный аккаунт Яндекса (dev)", fontWeight = FontWeight.Bold)
+            Text(
+                "Вставь cookie и userId из браузера. Cookie шифруется ключом AndroidKeyStore и не покидает телефон.",
+                fontSize = 11.sp,
+                color = Color(0xFFB8C0CC),
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+            OutlinedTextField(
+                value = cookie,
+                onValueChange = { cookie = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 4,
+                label = { Text("cookie") },
+            )
+            OutlinedTextField(
+                value = uid,
+                onValueChange = { uid = it },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                singleLine = true,
+                label = { Text("userId") },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Button(onClick = {
+                    Store.cookie = cookie.trim()
+                    Store.userId = uid
+                    onCheckSession(Store.cookie, Store.userId)
+                }) { Text("Сохранить и проверить") }
+                TextButton(onClick = { cookie = ""; uid = ""; Store.cookie = ""; Store.userId = "" }) {
+                    Text("Стереть")
+                }
+            }
+            Text(
+                if (Store.localReady) "Личный источник настроен" else "Личный источник не настроен",
+                fontSize = 11.sp,
+                color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFF6B7480),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            sessionMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 4.dp)) }
+        }
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
-        Text("Замеры выполняет сервер. Cookie и база не хранятся в приложении.", fontSize = 11.sp, color = Color(0xFF6B7480))
+        Text(
+            "Данные диспетчера приходят с сервера. Cookie личного аккаунта хранится только на этом телефоне.",
+            fontSize = 11.sp,
+            color = Color(0xFF6B7480),
+        )
     }
 }
