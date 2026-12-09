@@ -1,5 +1,7 @@
 package ru.kefa.app
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,11 +38,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngQuad
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -49,19 +54,23 @@ import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.ImageSource
 import ru.kefa.core.Config
 import ru.kefa.core.Sectors
 import java.util.Locale
 
-private const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+private const val BASEMAP = "kefa-basemap"
 private const val SRC = "kefa-sectors"
 private const val FILL = "kefa-fill"
 private const val OUTLINE = "kefa-outline"
 private const val OWN = "kefa-own"
 private const val LABELS = "kefa-labels"
 private const val ME = "kefa-me"
+private const val EMPTY_STYLE =
+    """{"version":8,"glyphs":"asset://map/fonts/{fontstack}/{range}.pbf","sources":{},"layers":[{"id":"bg","type":"background","paint":{"background-color":"#101214"}}]}"""
 
 @Composable
 fun MapScreen(
@@ -82,6 +91,7 @@ fun MapScreen(
     var selected by remember { mutableStateOf<String?>(null) }
     var styleReady by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     val mapView = remember { MapView(ctx).apply { onCreate(null) } }
 
@@ -116,17 +126,50 @@ fun MapScreen(
                 .build()
             map.uiSettings.isRotateGesturesEnabled = false
             map.uiSettings.isAttributionEnabled = true
-            map.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
-                installLayers(style, geoJson(values, ownSector, myLoc))
-                styleReady = true
-            }
             map.addOnMapClickListener { ll ->
                 selected = Sectors.of(ll.latitude, ll.longitude)?.id
                 true
             }
         }
-        delay(12_000)
-        if (!styleReady) failed = true
+    }
+
+    // Карта встроена в APK: стиль и растр локальные, сеть для подложки не нужна.
+    LaunchedEffect(mapRef, attempt) {
+        val map = mapRef ?: return@LaunchedEffect
+        failed = false
+        val bitmap = try {
+            withContext(Dispatchers.IO) {
+                ctx.assets.open("map/ivanovo.webp").use { BitmapFactory.decodeStream(it) }
+            }
+        } catch (e: Exception) {
+            Log.warn("map", "basemap load: ${e.message}")
+            null
+        }
+        if (bitmap == null) {
+            failed = true
+            return@LaunchedEffect
+        }
+        try {
+            map.setStyle(Style.Builder().fromJson(EMPTY_STYLE)) { style ->
+                style.addSource(ImageSource(BASEMAP, BASEMAP_QUAD, bitmap))
+                style.addLayer(RasterLayer(BASEMAP, BASEMAP))
+                installLayers(style, geoJson(values, ownSector, myLoc))
+                styleReady = true
+                Log.info("map", "offline map ready ${bitmap.width}x${bitmap.height}")
+            }
+        } catch (e: Exception) {
+            Log.warn("map", "setStyle: ${e.message}")
+            failed = true
+        }
+    }
+
+    LaunchedEffect(mapRef, attempt) {
+        if (mapRef == null) return@LaunchedEffect
+        delay(15_000)
+        if (!styleReady) {
+            Log.warn("map", "style not ready after 15s")
+            failed = true
+        }
     }
 
     LaunchedEffect(styleReady, values, ownSector, myLoc) {
@@ -158,27 +201,35 @@ fun MapScreen(
         }
 
         if (!styleReady) {
-            Box(Modifier.fillMaxSize().background(Dark.background.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
-                if (failed) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Карта недоступна, показываем схему секторов", color = Color(0xFFB8C0CC))
-                        TextButton(onClick = {
-                            failed = false
-                            mapRef?.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
-                                installLayers(style, geoJson(values, ownSector, myLoc))
-                                styleReady = true
-                            }
-                        }) { Text("Повторить") }
-                    }
-                } else {
+            SectorGrid(values, ownSector, selected, onSelect = { selected = it })
+            if (failed) {
+                Column(
+                    Modifier
+                        .align(Alignment.Center)
+                        .background(Color(0xE6101214), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Карта недоступна, показываем схему секторов", color = Color(0xFFB8C0CC))
+                    TextButton(onClick = { failed = false; attempt++ }) { Text("Повторить") }
+                }
+            } else {
+                Box(Modifier.fillMaxSize().background(Dark.background.copy(alpha = 0.75f)), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(color = Color(0xFFFFD54A))
                         Text("Загружаем карту…", color = Color(0xFFB8C0CC))
                     }
                 }
             }
-            SectorGrid(values, ownSector, selected, onSelect = { selected = it })
         }
+
+        Text(
+            "© Esri · OpenStreetMap",
+            fontSize = 9.sp,
+            color = Color(0x99FFFFFF),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+        )
 
         val s = selected?.let { Sectors.byId(it) }
         val v = s?.let { values[it.id] }
@@ -193,6 +244,14 @@ fun MapScreen(
         }
     }
 }
+
+// Углы встроенной подложки: северо-запад, северо-восток, юго-восток, юго-запад.
+private val BASEMAP_QUAD = LatLngQuad(
+    LatLng(57.112385, 40.825195),
+    LatLng(57.112385, 41.088867),
+    LatLng(56.897004, 41.088867),
+    LatLng(56.897004, 40.825195),
+)
 
 private fun installLayers(style: Style, json: String) {
     style.addSource(GeoJsonSource(SRC, json))
