@@ -92,7 +92,7 @@ object Parse {
             baseVersion = s(z, "baseVersion"),
             lastError = s(z, "lastError"),
             source = if (z.optString("source", "dispatch").equals("local", ignoreCase = true)) Source.LOCAL else Source.DISPATCH,
-            observedAtMs = l(z, "observedAtMs") ?: l(z, "measuredAt"),
+            observedAtMs = (l(z, "observedAtMs") ?: l(z, "measuredAt"))?.takeIf { it > 0 },
         )
     }
 

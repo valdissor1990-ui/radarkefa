@@ -56,19 +56,30 @@ class ParseTest {
         val s = Parse.snapshot(
             """{"zones":[
                 {"id":"a","source":"local","observedAtMs":1765000000000},
-                {"id":"b"}
+                {"id":"b"},
+                {"id":"c","measuredAt":1765000000001},
+                {"id":"d","measuredAt":0}
             ]}"""
         )
         assertEquals(Source.LOCAL, s.cells[0].source)
         assertEquals(1765000000000L, s.cells[0].observedAtMs)
         assertEquals(Source.DISPATCH, s.cells[1].source)
         assertNull(s.cells[1].observedAtMs)
+        assertEquals(1765000000001L, s.cells[2].observedAtMs)
+        assertNull(s.cells[3].observedAtMs)
     }
 
     @Test fun sourceIsCaseInsensitive() {
         val s = Parse.snapshot("""{"zones":[{"id":"a","source":"LOCAL"},{"id":"b","source":"Local"}]}""")
         assertEquals(Source.LOCAL, s.cells[0].source)
         assertEquals(Source.LOCAL, s.cells[1].source)
+    }
+
+    @Test fun unknownSourceFallsBackToDispatch() {
+        val s = Parse.snapshot("""{"zones":[{"id":"a","source":"server"},{"id":"b","source":null},{"id":"c","source":""}]}""")
+        assertEquals(Source.DISPATCH, s.cells[0].source)
+        assertEquals(Source.DISPATCH, s.cells[1].source)
+        assertEquals(Source.DISPATCH, s.cells[2].source)
     }
 
     @Test fun manifestRequiresHashAndCode() {
@@ -98,13 +109,15 @@ class ParseTest {
             {"probe":"p1","radiusKm":1,"pending":2,"degraded":false,
              "here":[{"id":"p56.990_40.970","name":"Точка","tariff":"econom","tariffName":"Эконом",
                       "cellId":"p56.990_40.970:econom","status":"ok","kef":1.15,"extraRub":13,"baseDrift":false,
-                      "perKm":15.0,"perMin":7.0,"ageSec":3}],
+                      "perKm":15.0,"perMin":7.0,"ageSec":3,"source":"local","observedAtMs":1765000000000}],
              "ring":[{"dir":"С","bearing":0,"distanceKm":1,"cells":[
                        {"id":"p57.000_40.970","tariff":"econom","status":"pending","extraRub":null}]},
                      {"dir":"В","bearing":90,"distanceKm":1,"cells":[]}]}
         """.trimIndent()
         val n = Parse.nearby(raw)
         assertEquals(1, n!!.here.size)
+        assertEquals(Source.LOCAL, n.here[0].source)
+        assertEquals(1765000000000L, n.here[0].observedAtMs)
         assertEquals(13, n.here[0].extraRub)
         assertEquals(15.0, n.here[0].perKm!!, 0.0001)
         assertEquals(2, n.ring.size)
