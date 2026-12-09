@@ -12,6 +12,8 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 .\gradlew.bat :app:assembleDebug
 .\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :dispatch:assembleDebug
+.\gradlew.bat :core:test
 ```
 
 Адрес сервера задаётся при сборке: `-PKEFA_BASE_URL=https://kefa.example.com`.
