@@ -1,0 +1,164 @@
+package ru.kefa.app
+
+import org.json.JSONObject
+
+data class Cell(
+    val id: String,
+    val name: String,
+    val tariff: String,
+    val tariffName: String,
+    val cellId: String,
+    val status: String,
+    val kef: Double?,
+    val extraRub: Int?,
+    val baseDrift: Boolean,
+    val perKm: Double?,
+    val perMin: Double?,
+    val ageSec: Long?,
+    val baseVersion: String?,
+    val lastError: String?,
+)
+
+data class Sector(val dir: String, val bearing: Int, val distanceKm: Double, val cells: List<Cell>)
+
+/** Ответ /api/at: замер в точке водителя и 4 луча по 1 км. */
+data class Nearby(
+    val probe: String?,
+    val radiusKm: Double,
+    val here: List<Cell>,
+    val ring: List<Sector>,
+    val pending: Int,
+    val degraded: Boolean,
+) {
+    fun cellsFor(t: String): List<Cell> = if (t.isBlank()) here else here.filter { it.tariff == t }
+    fun sectorFor(t: String, s: Sector): List<Cell> = if (t.isBlank()) s.cells else s.cells.filter { it.tariff == t }
+}
+
+data class Snapshot(
+    val updatedAt: String?,
+    val stale: Boolean,
+    val degraded: Boolean,
+    val stoppedReason: String?,
+    val freshCount: Int,
+    val totalCells: Int,
+    val offeredCells: Int,
+    val notOfferedCount: Int,
+    val cells: List<Cell>,
+) {
+    fun forTariff(t: String): List<Cell> = if (t.isBlank()) cells else cells.filter { it.tariff == t }
+}
+
+data class OtaManifest(
+    val versionCode: Int,
+    val versionName: String,
+    val url: String,
+    val sha256: String,
+    val size: Long,
+    val notes: String,
+    val mandatory: Boolean,
+)
+
+data class Command(val id: String, val type: String, val args: JSONObject?)
+
+object Parse {
+    private fun d(o: JSONObject, k: String): Double? =
+        if (o.has(k) && !o.isNull(k)) o.optDouble(k).takeIf { !it.isNaN() } else null
+
+    private fun l(o: JSONObject, k: String): Long? =
+        if (o.has(k) && !o.isNull(k)) o.optLong(k) else null
+
+    private fun s(o: JSONObject, k: String): String? =
+        if (o.has(k) && !o.isNull(k)) o.optString(k).ifBlank { null } else null
+
+    fun cell(z: JSONObject): Cell {
+        val id = z.optString("id")
+        val tariff = z.optString("tariff", "econom")
+        return Cell(
+            id = id,
+            name = z.optString("name", id),
+            tariff = tariff,
+            tariffName = z.optString("tariffName", tariff),
+            cellId = z.optString("cellId", "$id:$tariff"),
+            status = z.optString("status", "no_data"),
+            kef = d(z, "kef"),
+            extraRub = l(z, "extraRub")?.toInt(),
+            baseDrift = z.optBoolean("baseDrift", false),
+            perKm = d(z, "perKm"),
+            perMin = d(z, "perMin"),
+            ageSec = l(z, "ageSec"),
+            baseVersion = s(z, "baseVersion"),
+            lastError = s(z, "lastError"),
+        )
+    }
+
+    fun nearby(raw: String): Nearby? = runCatching {
+        val o = JSONObject(raw)
+        val here = o.optJSONArray("here") ?: return null
+        val ring = o.optJSONArray("ring") ?: return null
+        fun cellsOf(a: org.json.JSONArray?): List<Cell> =
+            (0 until (a?.length() ?: 0)).map { cell(a!!.getJSONObject(it)) }
+        Nearby(
+            probe = s(o, "probe"),
+            radiusKm = o.optDouble("radiusKm", 1.0),
+            here = cellsOf(here),
+            ring = (0 until ring.length()).map { i ->
+                val r = ring.getJSONObject(i)
+                Sector(
+                    dir = r.optString("dir"),
+                    bearing = r.optInt("bearing"),
+                    distanceKm = r.optDouble("distanceKm", 1.0),
+                    cells = cellsOf(r.optJSONArray("cells")),
+                )
+            },
+            pending = o.optInt("pending"),
+            degraded = o.optBoolean("degraded", false),
+        )
+    }.getOrNull()
+
+    fun snapshot(raw: String): Snapshot {
+        val o = JSONObject(raw)
+        val arr = o.optJSONArray("zones") ?: o.optJSONArray("cells") ?: return Snapshot(
+            null, true, true, "empty response", 0, 0, 0, 0, emptyList()
+        )
+        val cells = (0 until arr.length()).map { i -> cell(arr.getJSONObject(i)) }
+        return Snapshot(
+            updatedAt = s(o, "updatedAt"),
+            stale = o.optBoolean("stale", true),
+            degraded = o.optBoolean("degraded", false),
+            stoppedReason = s(o, "stoppedReason"),
+            freshCount = o.optInt("freshCount"),
+            totalCells = o.optInt("totalCells", cells.size),
+            offeredCells = o.optInt("offeredCells", cells.size),
+            notOfferedCount = o.optInt("notOfferedCount"),
+            cells = cells,
+        )
+    }
+
+    fun manifest(raw: String): OtaManifest? = runCatching {
+        val o = JSONObject(raw)
+        val code = o.optInt("versionCode")
+        val url = o.optString("url")
+        val sha = o.optString("sha256")
+        if (code <= 0 || url.isBlank() || sha.length != 64) return null
+        OtaManifest(
+            versionCode = code,
+            versionName = o.optString("versionName"),
+            url = url,
+            sha256 = sha.lowercase(),
+            size = o.optLong("size"),
+            notes = o.optString("notes"),
+            mandatory = o.optBoolean("mandatory", false),
+        )
+    }.getOrNull()
+
+    fun commands(raw: String): Pair<Long, List<Command>> {
+        val o = JSONObject(raw)
+        val nonce = o.optLong("nonce")
+        val arr = o.optJSONArray("commands") ?: return nonce to emptyList()
+        val list = (0 until arr.length()).map { i ->
+            val c = arr.getJSONObject(i)
+            Command(c.optString("id"), c.optString("type"), c.optJSONObject("args"))
+        }
+        return nonce to list
+    }
+}

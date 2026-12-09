@@ -1,0 +1,373 @@
+package ru.kefa.dispatch
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+
+data class Cell(
+    val zoneId: String,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val tariff: String,
+    val tariffName: String,
+    val status: String,
+    val perKm: Double?,
+    val perMin: Double?,
+    val min: Int?,
+    val price: Int?,
+    val demand: String?,
+    val value: Double?,
+    val kef: Double?,
+    val kefMin: Double?,
+    val extraRub: Int?,
+    val baseDrift: Boolean,
+    val measuredAt: Long,
+    val distance: String?,
+    val time: String?,
+    val lastError: String? = null,
+) {
+    val cellId: String get() = "$zoneId:$tariff"
+
+    fun json(): JSONObject = JSONObject()
+        .put("id", zoneId)
+        .put("zoneId", zoneId)
+        .put("name", name)
+        .put("lat", lat)
+        .put("lon", lon)
+        .put("tariff", tariff)
+        .put("tariffName", tariffName)
+        .put("cellId", cellId)
+        .put("status", status)
+        .put("perKm", perKm ?: JSONObject.NULL)
+        .put("perMin", perMin ?: JSONObject.NULL)
+        .put("min", min ?: JSONObject.NULL)
+        .put("price", price ?: JSONObject.NULL)
+        .put("demand", demand ?: JSONObject.NULL)
+        .put("value", value ?: JSONObject.NULL)
+        .put("kef", kef ?: JSONObject.NULL)
+        .put("kefMin", kefMin ?: JSONObject.NULL)
+        .put("kRaw", kef ?: JSONObject.NULL)
+        .put("extraRub", extraRub ?: JSONObject.NULL)
+        .put("baseDrift", baseDrift)
+        .put("measuredAt", measuredAt)
+        .put("baseVersion", "v0-manual")
+        .put("distance", distance ?: JSONObject.NULL)
+        .put("time", time ?: JSONObject.NULL)
+        .put("ageSec", max(0L, (System.currentTimeMillis() - measuredAt) / 1000))
+        .put("lastError", lastError ?: JSONObject.NULL)
+}
+
+data class Device(val id: String, val key: String, val installId: String, val model: String, val seenAt: Long)
+
+data class Cmd(val id: String, val type: String, val args: JSONObject?)
+
+/**
+ * Всё состояние диспетчера и единственный писатель: проходы опроса идут под mutex,
+ * чтение HTTP-потоками — по неизменяемым снимкам @Volatile.
+ */
+object Engine {
+    private val mutex = Mutex()
+
+    @Volatile var cells: Map<String, Cell> = emptyMap()
+    @Volatile var points: Map<String, Cell> = emptyMap()
+    @Volatile var lastPassAt = 0L
+    @Volatile var lastSuccessAt = 0L
+    @Volatile var keyState = "idle"
+    @Volatile var lastError: String? = null
+    @Volatile var degraded = false
+    @Volatile var stoppedReason: String? = null
+    @Volatile var baseVersion = "v0-manual"
+
+    private val queue = ArrayDeque<String>()
+    private var lastPointAt = 0L
+
+    val devices = ConcurrentHashMap<String, Device>()
+    private val commands = ConcurrentHashMap<String, MutableList<Cmd>>()
+    private val nonces = ConcurrentHashMap<String, Long>()
+
+    private val requestTimes = ArrayDeque<Long>()
+
+    fun health(): JSONObject = JSONObject()
+        .put("ok", true)
+        .put("updatedAt", lastPassAt)
+        .put("lastSuccessAt", lastSuccessAt)
+        .put("stale", lastPassAt == 0L || System.currentTimeMillis() - lastPassAt > 2 * Store.intervalMs)
+        .put("degraded", degraded)
+        .put("stoppedReason", stoppedReason ?: JSONObject.NULL)
+        .put("keyState", keyState)
+        .put("zones", Config.zones.size)
+        .put("cells", cells.size)
+        .put("points", points.size)
+        .put("queued", synchronized(queue) { queue.size })
+        .put("pointsCached", points.size)
+        .put("baseVersion", baseVersion)
+        .put("lastError", lastError ?: JSONObject.NULL)
+
+    /** Один цикл: якоря, затем очередь точек. */
+    suspend fun pass() = mutex.withLock {
+        val cookie = Store.cookie
+        val userId = Store.userId
+        if (cookie.isBlank() || userId.isBlank()) {
+            keyState = "not_configured"
+            stoppedReason = "нет cookie или userId в настройках"
+            return@withLock
+        }
+        val started = System.currentTimeMillis()
+        var ok = 0
+        var failed = 0
+        for (zone in Config.zones) {
+            try {
+                takeBudget()
+                val rates = Yandex.routestats(cookie, userId, zone.lat, zone.lon)
+                val next = LinkedHashMap(cells)
+                for (t in Config.tariffs) {
+                    val r = rates[t.id] ?: continue
+                    next["${zone.id}:${t.id}"] = cellOf(zone, t, r)
+                    ok++
+                }
+                cells = next
+            } catch (e: Exception) {
+                failed++
+                lastError = "zone ${zone.id}: ${e.message}"
+                degraded = true
+                keyState = when ((e as? ApiError)?.code) {
+                    429 -> "cooldown"
+                    401, 403 -> "auth"
+                    else -> keyState
+                }
+                Log.warn("zone", "ошибка ${zone.id}: ${e.message}")
+            }
+        }
+        if (failed == 0) {
+            degraded = false
+            lastError = null
+            if (keyState != "active") keyState = "active"
+        }
+        lastPassAt = System.currentTimeMillis()
+        if (ok > 0) lastSuccessAt = lastPassAt
+        Log.info("pass", "зоны ok=$ok fail=$failed за ${lastPassAt - started} мс")
+
+        drainPointsLocked(cookie, userId, Config.QUEUE_PER_PASS)
+        evictPointsLocked()
+    }
+
+    private fun takeBudget() {
+        val now = System.currentTimeMillis()
+        synchronized(requestTimes) {
+            while (requestTimes.isNotEmpty() && now - requestTimes.first() > 60_000) requestTimes.removeFirst()
+            if (requestTimes.size >= 11) throw ApiError("budget", 429)
+            requestTimes.addLast(now)
+        }
+    }
+
+    private fun cellOf(zone: Zone, t: Tariff, r: Rates): Cell {
+        val perKm = r.perKm ?: 0.0
+        val perMin = r.perMin ?: 0.0
+        val k = RatesMath.kef(perKm, t.basePerKm)
+        val kMin = RatesMath.kef(perMin, t.basePerMin)
+        val drift = RatesMath.baseDrift(k, kMin)
+        val extra = RatesMath.extraRub(perKm, perMin, t.basePerKm, t.basePerMin, r.min, k, r.distanceKm, r.timeMin)
+        return Cell(
+            zoneId = zone.id, name = zone.name, lat = zone.lat, lon = zone.lon,
+            tariff = t.id, tariffName = t.name, status = "ok",
+            perKm = perKm, perMin = perMin, min = r.min?.toInt(), price = r.price,
+            demand = r.demand, value = r.value, kef = k, kefMin = kMin,
+            extraRub = if (drift) null else extra, baseDrift = drift,
+            measuredAt = System.currentTimeMillis(),
+            distance = r.distanceKm?.let { String.format(Locale.US, "%.1f км", it) },
+            time = r.timeMin?.let { "${it.toInt()} мин" },
+        )
+    }
+
+    /** Точка: null — нет данных и замер не разрешён прямо сейчас. */
+    fun pointNow(lat: Double, lon: Double): Map<String, Cell>? {
+        val id = Config.pointId(lat, lon)
+        val cached = points.filterKeys { it.startsWith("$id:") }
+        if (cached.isNotEmpty() && System.currentTimeMillis() - cached.values.first().measuredAt < Config.POINT_TTL_MS) {
+            return cached
+        }
+        return null
+    }
+
+    fun enqueue(lat: Double, lon: Double) {
+        if (!Config.inArea(lat, lon)) return
+        val id = Config.pointId(lat, lon)
+        synchronized(queue) {
+            if (queue.none { it == id } && queue.size < Config.POINT_QUEUE_MAX) queue.addLast(id)
+        }
+    }
+
+    suspend fun measureHere(lat: Double, lon: Double): Boolean = withTimeoutOrNull(9_000) {
+        mutex.withLock {
+        if (!Config.inArea(lat, lon)) return@withLock false
+        val now = System.currentTimeMillis()
+        if (now - lastPointAt < Config.POINT_MIN_INTERVAL_MS) return@withLock false
+        val cookie = Store.cookie
+        val userId = Store.userId
+        if (cookie.isBlank() || userId.isBlank()) return@withLock false
+        return@withLock try {
+            takeBudget()
+            val rates = Yandex.routestats(cookie, userId, lat, lon)
+            val id = Config.pointId(lat, lon)
+            val next = LinkedHashMap(points)
+            for (t in Config.tariffs) {
+                val r = rates[t.id] ?: continue
+                val zone = Zone(id, "Точка", lat, lon)
+                next["$id:${t.id}"] = cellOf(zone, t, r)
+            }
+            points = next
+            lastPointAt = now
+            true
+        } catch (e: Exception) {
+            Log.warn("point", "замер здесь не удался: ${e.message}")
+            false
+        }
+        }
+    } ?: false
+
+    private suspend fun drainPointsLocked(cookie: String, userId: String, count: Int) {
+        var n = count
+        while (n > 0) {
+            val id = synchronized(queue) { queue.removeFirstOrNull() } ?: return
+            val (lat, lon) = parsePointId(id) ?: continue
+            val cached = points.filterKeys { it.startsWith("$id:") }
+            if (cached.isNotEmpty() && System.currentTimeMillis() - cached.values.first().measuredAt < Config.POINT_TTL_MS) continue
+            n--
+            try {
+                takeBudget()
+                val rates = Yandex.routestats(cookie, userId, lat, lon)
+                val next = LinkedHashMap(points)
+                val zone = Zone(id, "Точка", lat, lon)
+                for (t in Config.tariffs) {
+                    val r = rates[t.id] ?: continue
+                    next["$id:${t.id}"] = cellOf(zone, t, r)
+                }
+                points = next
+                lastPointAt = System.currentTimeMillis()
+            } catch (e: Exception) {
+                // Битая точка не должна блокировать очередь: выбрасываем её и идём дальше.
+                Log.warn("point", "очередь $id: ${e.message}")
+            }
+        }
+    }
+
+    private fun parsePointId(id: String): Pair<Double, Double>? = runCatching {
+        val body = id.removePrefix("p")
+        val parts = body.split("_")
+        parts[0].toDouble() to parts[1].toDouble()
+    }.getOrNull()
+
+    private fun evictPointsLocked() {
+        val now = System.currentTimeMillis()
+        var next = LinkedHashMap(points)
+        next.entries.removeIf { now - it.value.measuredAt > Config.POINT_EVICT_MS }
+        while (next.size > Config.POINT_MAX) {
+            val oldest = next.entries.minByOrNull { it.value.measuredAt } ?: break
+            next.remove(oldest.key)
+        }
+        points = next
+    }
+
+    /** Точка водителя + лучи: только кэш, недостающие уходят в очередь. */
+    fun nearbyJson(lat: Double, lon: Double, radiusKm: Double, dirs: Int): JSONObject {
+        val hereId = Config.pointId(lat, lon)
+        val here = points.filterKeys { it.startsWith("$hereId:") }
+        var pending = 0
+        val ring = JSONArray()
+        for ((dir, bearing) in Config.dirs(dirs)) {
+            val (dLat, dLon) = Config.destPoint(lat, lon, bearing, radiusKm)
+            val id = Config.pointId(dLat, dLon)
+            val cached = points.filterKeys { it.startsWith("$id:") }
+            val fresh = cached.isNotEmpty() && System.currentTimeMillis() - cached.values.first().measuredAt < Config.POINT_TTL_MS
+            if (!fresh) {
+                enqueue(dLat, dLon)
+                pending++
+            }
+            val cells = JSONArray()
+            (if (fresh) cached.values else emptyList()).sortedBy { it.tariff }.forEach { cells.put(it.json()) }
+            ring.put(
+                JSONObject()
+                    .put("dir", dir)
+                    .put("bearing", bearing.toInt())
+                    .put("distanceKm", radiusKm)
+                    .put("cells", cells)
+            )
+        }
+        val hereArr = JSONArray()
+        here.values.sortedBy { it.tariff }.forEach { hereArr.put(it.json()) }
+        return JSONObject()
+            .put("probe", Config.PROBE_VERSION)
+            .put("radiusKm", radiusKm)
+            .put("here", hereArr)
+            .put("ring", ring)
+            .put("pending", pending)
+            .put("degraded", degraded)
+    }
+
+    fun snapshotJson(admin: Boolean): JSONObject {
+        val all = cells.values.sortedWith(compareBy({ it.name }, { it.tariff }))
+        val arr = JSONArray()
+        all.forEach { arr.put(it.json()) }
+        return JSONObject()
+            .put("updatedAt", lastPassAt)
+            .put("stale", lastPassAt == 0L || System.currentTimeMillis() - lastPassAt > 2 * Store.intervalMs)
+            .put("degraded", degraded)
+            .put("stoppedReason", stoppedReason ?: JSONObject.NULL)
+            .put("freshCount", all.count { it.status == "ok" })
+            .put("totalCells", all.size)
+            .put("offeredCells", all.size)
+            .put("notOfferedCount", 0)
+            .put("base", JSONObject().put("version", baseVersion))
+            .put("tariffs", JSONArray().also { ta ->
+                Config.tariffs.forEach { t ->
+                    ta.put(JSONObject().put("id", t.id).put("name", t.name).put("class", t.cls))
+                }
+            })
+            .put("keyState", keyState)
+            .put("zones", arr)
+    }
+
+    // --- устройства водителей ---
+
+    fun register(body: JSONObject): JSONObject {
+        val id = Crypto.randomHex(8)
+        val key = Crypto.randomHex(32)
+        val d = Device(
+            id = id, key = key,
+            installId = body.optString("installId"),
+            model = body.optString("model"),
+            seenAt = System.currentTimeMillis(),
+        )
+        devices[id] = d
+        Log.info("device", "зарегистрирован ${d.model} $id")
+        return JSONObject().put("deviceId", id).put("deviceKey", key)
+    }
+
+    fun authorized(id: String?, key: String?): Boolean {
+        if (id == null || key == null) return false
+        val d = devices[id] ?: return false
+        if (d.key != key) return false
+        devices[id] = d.copy(seenAt = System.currentTimeMillis())
+        return true
+    }
+
+    fun commandsFor(deviceId: String): Pair<Long, List<Cmd>> {
+        val nonce = max(System.currentTimeMillis(), (nonces[deviceId] ?: 0L) + 1)
+        nonces[deviceId] = nonce
+        val list = commands.remove(deviceId)?.toList() ?: emptyList()
+        return nonce to list
+    }
+
+    fun enqueueCommand(deviceId: String, type: String) {
+        val cmd = Cmd(Crypto.randomHex(6), type, JSONObject())
+        commands.computeIfAbsent(deviceId) { mutableListOf() }.add(cmd)
+        Log.info("cmd", "в очередь $deviceId: $type")
+    }
+}
