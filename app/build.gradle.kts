@@ -13,6 +13,7 @@ val keystoreProps = Properties().apply {
 
 val kefaBaseUrl = (project.findProperty("KEFA_BASE_URL") as String?) ?: "https://kefa.example.com"
 val expectedCert = (project.findProperty("KEFA_CERT_SHA256") as String?) ?: ""
+val webviewLogin = (project.findProperty("KEFA_WEBVIEW_LOGIN") as String?)?.toBooleanStrictOrNull() ?: false
 
 android {
     namespace = "ru.kefa.app"
@@ -27,6 +28,7 @@ android {
 
         buildConfigField("String", "BASE_URL", "\"$kefaBaseUrl\"")
         buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedCert\"")
+        buildConfigField("boolean", "WEBVIEW_LOGIN", webviewLogin.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

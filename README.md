@@ -1,7 +1,7 @@
 # Кэф — приложение водителя
 
 Тонкий Android-клиент: показывает надбавку в рублях в точке водителя, по 4 направлениям в радиусе 1 км и по якорям города. Ходит на наш сервер, умеет обновляться без Google Play.
-Cookie Яндекса, база и формула живут только на сервере (`../kefa-analysis/proto`).
+Cookie служебного аккаунта и база живут на сервере (`../kefa-analysis/proto`); cookie личного аккаунта водителя — только на телефоне, в AES-GCM на AndroidKeyStore.
 
 ## Сборка
 
@@ -17,6 +17,7 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 ```
 
 Адрес сервера задаётся при сборке: `-PKEFA_BASE_URL=https://kefa.example.com`.
+WebView-вход в личный аккаунт Яндекса скрыт фича-флагом: `-PKEFA_WEBVIEW_LOGIN=true` (по умолчанию выключен).
 В debug-сборке разрешён cleartext (`app/src/debug/AndroidManifest.xml`) — для эмулятора `http://10.0.2.2:18081`.
 Release cleartext не разрешает: нужен HTTPS (Cloudflare Tunnel).
 
