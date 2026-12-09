@@ -3,6 +3,7 @@ package ru.kefa.app
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
+import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -588,6 +589,8 @@ private fun Settings(
                     TextButton(onClick = {
                         Store.cookie = ""
                         Store.userId = ""
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
                         cookie = ""
                         uid = ""
                         authMsg = "Сессия удалена"

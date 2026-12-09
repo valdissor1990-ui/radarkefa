@@ -2,12 +2,14 @@ package ru.kefa.app
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,11 +37,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
 import ru.kefa.core.ApiError
 import ru.kefa.core.Config
@@ -48,7 +52,7 @@ import kotlin.coroutines.resume
 
 /**
  * Вход в личный аккаунт Яндекса через WebView под фича-флагом.
- * Cookie извлекается, шифруется в Store и сразу стирается из CookieManager.
+ * Cookie извлекается, шифруется в Store и стирается из CookieManager при любом исходе.
  */
 class LoginActivity : ComponentActivity() {
     companion object {
@@ -114,18 +118,20 @@ private fun AuthFlow(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
                 TextButton(onClick = onCancel) { Text("Отмена") }
             }
         } else {
-            LoginWeb(restore, onDone)
+            LoginWeb(restore, onDone, onCancel)
         }
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit) {
+private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("Загружаю Яндекс…") }
     var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf(false) }
+    var finished by remember { mutableStateOf(false) }
     val web = remember {
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
@@ -137,72 +143,131 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit) {
             if (restore) restoreCookies(Store.cookie)
         }
     }
-    DisposableEffect(Unit) { onDispose { web.destroy() } }
+
+    suspend fun clearWeb(): Boolean = suspendCancellableCoroutine { cont ->
+        val cm = CookieManager.getInstance()
+        cm.removeAllCookies { ok ->
+            cm.flush()
+            val left = cm.getCookie("https://yandex.ru").orEmpty() + cm.getCookie("https://taxi.yandex.ru").orEmpty()
+            val clean = ok == true && left.isEmpty()
+            Log.info("auth", "webview cleared=$clean")
+            cont.resume(clean)
+        }
+    }
+
+    suspend fun finish(msg: String) {
+        if (finished) return
+        finished = true
+        val clean = clearWeb()
+        onDone(if (clean) msg else "$msg (WebView не очистился)")
+    }
+
+    suspend fun process(url: String) {
+        if (!isTaxiHost(url)) return
+        val cookie = readCookies()
+        Log.info("auth", "cookie: count=${Cookies.names(cookie).size}, session=${Cookies.hasSession(cookie)}")
+        if (!Cookies.hasSession(cookie)) {
+            Log.warn("auth", "session cookie missing")
+            finish("CookieManager не отдал Session_id (httpOnly). Вход не сохранён — сообщите этот текст разработчику.")
+            return
+        }
+        status = "Извлекаю сессию…"
+        val uid = captureUserId(web)
+        if (uid == null) {
+            Log.warn("auth", "userId not found in redux")
+            finish("Не нашёл userId в сессии Яндекса. Войдите заново.")
+            return
+        }
+        Store.cookie = cookie
+        if (Store.cookie != cookie) {
+            Log.warn("auth", "cookie seal failed")
+            finish("Не удалось сохранить cookie в хранилище устройства.")
+            return
+        }
+        Store.userId = uid
+        if (!Store.localReady) {
+            Log.warn("auth", "store not ready after save")
+            finish("Не удалось сохранить cookie в хранилище устройства.")
+            return
+        }
+        status = "Проверяю сессию…"
+        val check = withContext(Dispatchers.IO) {
+            runCatching {
+                Yandex.routestats(Store.cookie, Store.userId, Config.zones[0].lat, Config.zones[0].lon).size
+            }
+        }
+        Log.info("auth", "saved: check=${check.isSuccess}, code=${(check.exceptionOrNull() as? ApiError)?.code ?: 0}")
+        check.fold(
+            { n -> finish("Сессия сохранена, тарифов: $n") },
+            { e ->
+                when {
+                    e.message?.contains("captcha") == true ->
+                        // Капчу решают в этом же WebView: не закрываем и не чистим куки раньше времени.
+                        status = "Яндекс просит капчу: пройдите её на странице и нажмите «Проверить снова»."
+                    (e as? ApiError)?.code == 401 || (e as? ApiError)?.code == 403 ->
+                        finish("Сессия сохранена, но Яндекс её не принял (${e.message}). Войдите заново.")
+                    else -> finish("Сессия сохранена, проверка не прошла: ${e.message}")
+                }
+            },
+        )
+    }
+
+    fun handle(url: String) {
+        if (finished) return
+        if (busy) {
+            pending = true
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                process(url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = "Ошибка: ${e.message}"
+                Log.warn("auth", "capture failed: ${e::class.simpleName}")
+            } finally {
+                busy = false
+                if (pending && !finished) {
+                    pending = false
+                    handle(web.url.orEmpty())
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = !finished) {
+        finished = true
+        scope.launch {
+            clearWeb()
+            onCancel()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            web.destroy()
+            Log.info("auth", "webview disposed, cookies cleared")
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        Text(status, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(12.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(status, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.weight(1f))
+            TextButton(onClick = { handle(web.url.orEmpty()) }, enabled = !busy) { Text("Проверить снова") }
+        }
         AndroidView(factory = { web }, modifier = Modifier.weight(1f))
     }
     LaunchedEffect(Unit) {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
-                if (busy || !url.contains("taxi.yandex.")) return
-                busy = true
-                scope.launch {
-                    try {
-                        val cookie = readCookies()
-                        val names = Cookies.names(cookie)
-                        // Чекпоинт httpOnly: без Session_id вход не сохраняем.
-                        Log.info("auth", "cookie: count=${names.size}, session=${Cookies.hasSession(cookie)}")
-                        if (!Cookies.hasSession(cookie)) {
-                            status = "CookieManager не отдал Session_id (httpOnly). Вход не сохранён — сообщите этот текст разработчику."
-                            Log.warn("auth", "session cookie missing")
-                            return@launch
-                        }
-                        status = "Извлекаю сессию…"
-                        val uid = captureUserId(view)
-                        if (uid == null) {
-                            status = "Не нашёл userId в сессии Яндекса. Откройте taxi.yandex.ru ещё раз или войдите заново."
-                            Log.warn("auth", "userId not found in redux")
-                            return@launch
-                        }
-                        Store.cookie = cookie
-                        if (Store.cookie != cookie) {
-                            status = "Не удалось сохранить cookie в хранилище устройства."
-                            Log.warn("auth", "cookie seal failed")
-                            return@launch
-                        }
-                        Store.userId = uid
-                        if (!Store.localReady) {
-                            status = "Не удалось сохранить cookie в хранилище устройства."
-                            Log.warn("auth", "store not ready after save")
-                            return@launch
-                        }
-                        status = "Проверяю сессию…"
-                        val check = withContext(Dispatchers.IO) {
-                            runCatching {
-                                Yandex.routestats(Store.cookie, Store.userId, Config.zones[0].lat, Config.zones[0].lon).size
-                            }
-                        }
-                        Log.info("auth", "saved: check=${check.isSuccess}, code=${(check.exceptionOrNull() as? ApiError)?.code ?: 0}")
-                        clearWeb()
-                        onDone(
-                            check.fold(
-                                { "Сессия сохранена, тарифов: $it" },
-                                { e ->
-                                    when {
-                                        (e as? ApiError)?.code == 401 || (e as? ApiError)?.code == 403 ->
-                                            "Сессия сохранена, но Яндекс её не принял (${e.message}). Попробуйте войти заново."
-                                        e.message?.contains("captcha") == true ->
-                                            "Сессия сохранена, Яндекс просит капчу. Откройте «Восстановить сессию» и пройдите её."
-                                        else -> "Сессия сохранена, проверка не прошла: ${e.message}"
-                                    }
-                                },
-                            )
-                        )
-                    } finally {
-                        busy = false
-                    }
-                }
+                handle(url)
             }
         }
         web.loadUrl(
@@ -224,37 +289,49 @@ private fun readCookies(): String {
     )
 }
 
+private val cookieName = Regex("[A-Za-z0-9_.-]+")
+
+// Атрибуты из dev-поля не должны превратиться в куки с именем path/domain.
+private val cookieAttrs = setOf("path", "domain", "expires", "max-age", "secure", "httponly", "samesite")
+
 /** Возвращает сохранённую cookie в WebView: капчу можно пройти без логина и пароля. */
 private fun restoreCookies(cookie: String) {
     if (cookie.isBlank()) return
     val cm = CookieManager.getInstance()
+    var set = 0
     for (part in cookie.split(';')) {
-        val kv = part.trim()
-        if (kv.isEmpty() || !kv.contains('=')) continue
-        cm.setCookie("https://yandex.ru", "$kv; domain=.yandex.ru; path=/; HttpOnly; Secure")
+        val eq = part.indexOf('=')
+        if (eq <= 0) continue
+        val name = part.substring(0, eq).trim()
+        val value = part.substring(eq + 1).trim()
+        if (!cookieName.matches(name) || name.lowercase() in cookieAttrs || value.isEmpty()) continue
+        // HttpOnly только для сессионных: остальные куки читает JS страницы, включая капчу.
+        val httpOnly = if (name == "Session_id" || name == "sessionid2") "; HttpOnly" else ""
+        cm.setCookie("https://yandex.ru", "$name=$value; domain=.yandex.ru; path=/; Secure$httpOnly")
+        set++
     }
     cm.flush()
-    Log.info("auth", "restore: cookie=${Cookies.names(cookie).size}, session=${Cookies.hasSession(cookie)}")
+    Log.info("auth", "restore: set=$set, session=${Cookies.hasSession(cookie)}")
 }
 
-private fun clearWeb() {
-    val cm = CookieManager.getInstance()
-    cm.removeAllCookies {
-        cm.flush()
-        Log.info("auth", "webview cookies cleared")
-    }
+private fun isTaxiHost(url: String): Boolean {
+    val host = runCatching { Uri.parse(url).host }.getOrNull()?.lowercase() ?: return false
+    return host == "taxi.yandex.ru" || host.endsWith(".taxi.yandex.ru")
 }
 
-/** Опросами забирает userId, который страница кладёт в IndexedDB/Redux асинхронно. */
+/** Опросами забирает сырой JSON сессии, userId разбирает Kotlin — один формат на тестах и в проде. */
 private suspend fun captureUserId(web: WebView): String? {
     repeat(30) {
         val raw = withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine<String?> { cont ->
-                web.evaluateJavascript(UID_JS) { value -> cont.resume(value) }
+            // У уничтоженного WebView колбэк может не прийти: не держим вход вечно.
+            withTimeoutOrNull(2000) {
+                suspendCancellableCoroutine<String?> { cont ->
+                    web.evaluateJavascript(UID_JS) { value -> if (cont.isActive) cont.resume(value) }
+                }
             }
         }
-        val parsed = runCatching { (JSONTokener(raw.orEmpty()).nextValue() as? String) }.getOrNull()
-        if (Cookies.isUserId(parsed)) return parsed!!.lowercase()
+        val json = runCatching { JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull()
+        json?.let { Cookies.userIdFrom(it) }?.let { return it }
         delay(700)
     }
     return null
@@ -262,15 +339,18 @@ private suspend fun captureUserId(web: WebView): String? {
 
 private val UID_JS = """
 (function () {
-  function find(s) {
-    var m = String(s).match(/"userId"\s*:\s*"([0-9a-fA-F]{32})"/);
-    return m ? m[1].toLowerCase() : null;
+  function hit(s) {
+    s = String(s);
+    if (!s) return null;
+    var direct = /"userId"\s*:\s*"[0-9a-fA-F]{32}"/;
+    var escaped = /\\"userId\\"\s*:\s*\\"[0-9a-fA-F]{32}\\"/;
+    return direct.test(s) || escaped.test(s) ? s : null;
   }
-  if (window.__kefaUid) return window.__kefaUid;
+  if (window.__kefaRaw) return window.__kefaRaw;
   try {
     for (var i = 0; i < localStorage.length; i++) {
-      var u = find(localStorage.getItem(localStorage.key(i)) || "");
-      if (u) { window.__kefaUid = u; return u; }
+      var h = hit(localStorage.getItem(localStorage.key(i)) || "");
+      if (h) { window.__kefaRaw = h; return h; }
     }
   } catch (e) {}
   try {
@@ -285,8 +365,8 @@ private val UID_JS = """
             try {
               var rows = all.result || [];
               for (var j = 0; j < rows.length; j++) {
-                var u = find(JSON.stringify(rows[j]));
-                if (u && !window.__kefaUid) { window.__kefaUid = u; break; }
+                var h = hit(JSON.stringify(rows[j]));
+                if (h && !window.__kefaRaw) { window.__kefaRaw = h; break; }
               }
             } catch (e) {}
             done();
@@ -298,6 +378,6 @@ private val UID_JS = """
     };
     req.onerror = function () {};
   } catch (e) {}
-  return window.__kefaUid || "";
+  return window.__kefaRaw || "";
 })();
 """.trimIndent()

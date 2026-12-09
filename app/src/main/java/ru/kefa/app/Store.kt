@@ -55,13 +55,37 @@ object Store {
     var cookie: String
         get() = p.getString("cookie", null)?.let { Crypto.open(it) } ?: ""
         set(v) {
-            if (v.isBlank()) p.edit().remove("cookie").apply()
-            else runCatching { Crypto.seal(v) }.getOrNull()?.let { p.edit().putString("cookie", it).apply() }
+            if (v.isBlank()) {
+                p.edit().remove("cookie").apply()
+                return
+            }
+            // При сбое keystore старую пару не оставляем: иначе повторится чужой аккаунт.
+            val sealed = runCatching { Crypto.seal(v) }.getOrNull()
+            if (sealed == null) p.edit().remove("cookie").apply()
+            else p.edit().putString("cookie", sealed).apply()
         }
 
     var userId: String
-        get() = p.getString("userId", "") ?: ""
-        set(v) = p.edit().putString("userId", v.trim()).apply()
+        get() {
+            val raw = p.getString("userId", null) ?: return ""
+            Crypto.open(raw)?.let { return it }
+            // Старые установки: id лежал открытым текстом.
+            if (Cookies.isUserId(raw)) {
+                runCatching { Crypto.seal(raw) }.getOrNull()?.let { p.edit().putString("userId", it).apply() }
+                return raw
+            }
+            return ""
+        }
+        set(v) {
+            val id = v.trim()
+            if (id.isEmpty()) {
+                p.edit().remove("userId").apply()
+                return
+            }
+            val sealed = runCatching { Crypto.seal(id) }.getOrNull()
+            if (sealed == null) p.edit().remove("userId").apply()
+            else p.edit().putString("userId", sealed).apply()
+        }
 
     /** Есть ли личный аккаунт Яндекса, пригодный для локальных замеров. */
     val localReady: Boolean get() = cookie.isNotBlank() && userId.isNotBlank()

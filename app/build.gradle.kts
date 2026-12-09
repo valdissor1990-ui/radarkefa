@@ -29,6 +29,7 @@ android {
         buildConfigField("String", "BASE_URL", "\"$kefaBaseUrl\"")
         buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedCert\"")
         buildConfigField("boolean", "WEBVIEW_LOGIN", webviewLogin.toString())
+        manifestPlaceholders["webviewLoginEnabled"] = webviewLogin.toString()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

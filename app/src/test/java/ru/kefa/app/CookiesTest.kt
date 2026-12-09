@@ -42,4 +42,19 @@ class CookiesTest {
         assertFalse(Cookies.isUserId(""))
         assertFalse(Cookies.isUserId(null))
     }
+
+    @Test
+    fun `пустые и битые cookie не ломают merge`() {
+        assertEquals("", Cookies.merge(listOf(null, "", ";", "=x", "novalue")))
+        assertEquals("", Cookies.names("; =x; novalue").joinToString(";"))
+        assertFalse(Cookies.hasSession("Session_id="))
+        assertFalse(Cookies.hasSession(""))
+    }
+
+    @Test
+    fun `userId не находится в мусоре`() {
+        assertNull(Cookies.userIdFrom(""))
+        assertNull(Cookies.userIdFrom("{}"))
+        assertNull(Cookies.userIdFrom("""{"UserId":"e5f90e4d19044040a52ea155fd36ff1d"}"""))
+    }
 }

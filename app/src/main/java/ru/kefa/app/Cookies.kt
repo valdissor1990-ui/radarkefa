@@ -27,8 +27,11 @@ object Cookies {
         if (eq <= 0) null else raw.substring(0, eq).trim().takeIf { it.isNotEmpty() }
     }
 
-    /** Ключевая проверка этапа 6: httpOnly Session_id должен попасть в извлечённую строку. */
-    fun hasSession(cookie: String): Boolean = names(cookie).any { it == "Session_id" }
+    /** Ключевая проверка этапа 6: httpOnly Session_id с непустым значением должен попасть в извлечённую строку. */
+    fun hasSession(cookie: String): Boolean = cookie.split(';').any { raw ->
+        val eq = raw.indexOf('=')
+        eq > 0 && raw.substring(0, eq).trim() == "Session_id" && raw.substring(eq + 1).isNotBlank()
+    }
 
     fun isUserId(s: String?): Boolean = s != null && uidPlain.matches(s)
 

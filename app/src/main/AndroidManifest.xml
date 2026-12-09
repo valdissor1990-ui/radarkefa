@@ -28,7 +28,10 @@
 
         <activity
             android:name=".LoginActivity"
+            android:enabled="${webviewLoginEnabled}"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"
+            android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize" />
 
         <provider
