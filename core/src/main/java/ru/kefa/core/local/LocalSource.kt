@@ -24,7 +24,7 @@ data class LocalMeasure(
 )
 
 /**
- * Локальный источник кэфа: точка водителя и 4 луча за один круг.
+ * Локальный источник кэфа: одна точка водителя.
  * Кэш — по точке (~100 м) и аккаунту, TTL 90 с.
  * Backoff включают только 429, капча и 5xx; 401/403 дают статус «сессия истекла».
  * Неожиданные RuntimeException пробрасываются: вызывающий обязан ловить их сам.
@@ -49,7 +49,6 @@ class LocalSource(
         userId: String,
         lat: Double,
         lon: Double,
-        radiusKm: Double = Config.RADIUS_KM,
     ): LocalMeasure {
         val at = now()
         val pointId = Config.pointId(lat, lon)
@@ -77,32 +76,8 @@ class LocalSource(
 
         return try {
             val here = cells(cookie, userId, lat, lon, at)
-            val ring = mutableListOf<Observation>()
-            var note: String? = null
-            var limited = false
-            for ((_, bearing) in Config.dirs(4)) {
-                val (dLat, dLon) = Config.destPoint(lat, lon, bearing, radiusKm)
-                // Луч за границей района Яндекс встретит 404: пропускаем молча.
-                if (!Config.inArea(dLat, dLon)) continue
-                try {
-                    ring += cells(cookie, userId, dLat, dLon, at)
-                } catch (e: Exception) {
-                    transient(e)
-                    // 404 внутри бокса — просто нет данных по лучу; круг продолжаем.
-                    if (e is ApiError && e.code == 404) continue
-                    note = noteOf(e)
-                    if (rateLimited(e)) {
-                        limited = true
-                        break
-                    }
-                    // 401/403 и обрыв сети: остальные лучи дадут то же самое.
-                    if (!e.isClientMiss()) break
-                }
-            }
-            // Пустой круг без единой ошибки — тоже повод сказать, что лучей нет.
-            if (ring.isEmpty()) note = note ?: "нет данных по лучам"
-            val result = LocalMeasure(here, ring, cached = false, error = note)
-            if (limited) backoff.onFailure(at) else backoff.onSuccess()
+            val result = LocalMeasure(here, emptyList(), cached = false)
+            backoff.onSuccess()
             cached = result
             cachedPointId = pointId
             measuredAt = at
@@ -131,9 +106,6 @@ class LocalSource(
 
     private fun rateLimited(e: Exception): Boolean =
         e is ApiError && (e.code == 429 || e.code >= 500 || e.message == "captcha")
-
-    private fun Exception.isClientMiss(): Boolean =
-        this is ApiError && (code == 401 || code == 403)
 
     private fun noteOf(e: Exception): String = when {
         e is ApiError && (e.code == 401 || e.code == 403) -> "сессия истекла"

@@ -414,11 +414,11 @@ object Engine {
         if (!body.has("observedAtMs")) return reject(400, "observedAtMs required")
         val kef = body.optDouble("kef", Double.NaN)
         val extraRub = if (body.has("extraRub") && !body.isNull("extraRub")) body.optInt("extraRub") else null
-        if (now - (reportTimes[deviceId] ?: 0L) < REPORT_MIN_INTERVAL_MS) return reject(429, "too often")
+        if (now - (reportTimes["$deviceId:$tariff"] ?: 0L) < REPORT_MIN_INTERVAL_MS) return reject(429, "too often")
         val observedAtMs = body.optLong("observedAtMs", 0L)
         val added = reports.add(DriverReport(sector.id, tariff, kef, extraRub, observedAtMs, deviceId), now)
         if (!added) return reject(400, "invalid report")
-        reportTimes[deviceId] = now
+        reportTimes["$deviceId:$tariff"] = now
         reportsAccepted++
         Log.info("report", "принят ${sector.id} $tariff от $deviceId")
         return 200 to JSONObject().put("accepted", true).put("sector", sector.id)

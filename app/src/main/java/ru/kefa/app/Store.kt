@@ -90,6 +90,14 @@ object Store {
     /** Есть ли личный аккаунт Яндекса, пригодный для локальных замеров. */
     val localReady: Boolean get() = cookie.isNotBlank() && userId.isNotBlank()
 
+    var lastReportAt: Long
+        get() = p.getLong("lastReportAt", 0L)
+        set(v) = p.edit().putLong("lastReportAt", v).apply()
+
+    var lastReportSector: String?
+        get() = p.getString("lastReportSector", null)
+        set(v) = p.edit().putString("lastReportSector", v).apply()
+
     /** dev: живые данные через adb push в files/ — короче, чем вставлять 2 КБ cookie в поле. */
     fun importDevFiles(dir: java.io.File): Boolean {
         val c = runCatching { java.io.File(dir, "cookie.txt").readText().trim() }.getOrNull().orEmpty()

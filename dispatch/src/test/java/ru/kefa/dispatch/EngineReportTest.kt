@@ -42,9 +42,16 @@ class EngineReportTest {
     }
 
     @Test
-    fun rateLimitsSameDevice() {
+    fun rateLimitsSameDeviceAndTariff() {
         val id = device()
         assertEquals(200, Engine.report(id, body()).first)
         assertEquals(429, Engine.report(id, body()).first)
+    }
+
+    @Test
+    fun allowsBothTariffsFromOneMeasurement() {
+        val id = device()
+        assertEquals(200, Engine.report(id, body(tariff = "econom")).first)
+        assertEquals(200, Engine.report(id, body(tariff = "comfort")).first)
     }
 }

@@ -120,6 +120,26 @@ object Api {
         call("/api/device/ack", "POST", body)
     }
 
+    /** Отчёт водителя: координаты округляются до 3 знаков, сервер хранит только сектор. */
+    fun report(lat: Double, lon: Double, tariff: String, kef: Double, extraRub: Int?, observedAtMs: Long): String? {
+        val body = JSONObject()
+            .put("lat", round3(lat))
+            .put("lon", round3(lon))
+            .put("tariff", tariff)
+            .put("kef", kef)
+            .put("extraRub", extraRub ?: JSONObject.NULL)
+            .put("observedAtMs", observedAtMs)
+            .toString()
+        val o = JSONObject(call("/api/report", "POST", body))
+        if (!o.optBoolean("accepted")) return null
+        val sector = o.optString("sector").ifBlank { null } ?: return null
+        Store.lastReportAt = System.currentTimeMillis()
+        Store.lastReportSector = sector
+        return sector
+    }
+
+    private fun round3(v: Double): Double = Math.round(v * 1000.0) / 1000.0
+
     fun sendLogs(entries: List<String>): Int {
         Log.info("api", "send logs n=${entries.size}")
         val arr = org.json.JSONArray()

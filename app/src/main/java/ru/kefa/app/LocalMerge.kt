@@ -19,11 +19,24 @@ object LocalHub {
     private fun measure(lat: Double, lon: Double): LocalMeasure? {
         if (!Store.localReady) return null
         return try {
-            source.measure(Store.cookie, Store.userId, lat, lon)
+            val m = source.measure(Store.cookie, Store.userId, lat, lon)
+            if (!m.cached) report(m, lat, lon)
+            m
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /** Свежий замер уходит на сервер: только успешные тарифы, координаты — 3 знака. */
+    private fun report(m: LocalMeasure, lat: Double, lon: Double) {
+        for (o in m.here) {
+            val k = o.k ?: continue
+            if (o.status != ObservationStatus.OK) continue
+            runCatching {
+                Api.report(lat, lon, o.cellId.substringAfterLast(':'), k, o.extraRub, o.observedAtMs)
+            }.onFailure { Log.warn("report", "не принят: ${it.message}") }
         }
     }
 
