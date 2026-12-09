@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,6 +53,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -59,6 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import ru.kefa.core.Config
+import ru.kefa.core.Sectors
 import ru.kefa.core.Yandex
 
 class MainActivity : ComponentActivity() {
@@ -68,7 +73,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val Dark = darkColorScheme(
+internal val Dark = darkColorScheme(
     primary = Color(0xFFFFD54A),
     onPrimary = Color(0xFF141414),
     background = Color(0xFF0E1116),
@@ -107,16 +112,14 @@ private fun Root() {
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
-    var tariff by remember { mutableStateOf(Store.tariff) }
+    var tariff by remember { mutableStateOf(Store.tariff.ifBlank { "econom" }) }
     var manifest by remember { mutableStateOf<OtaManifest?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
     var sessionMsg by remember { mutableStateOf<String?>(null) }
-    var logLines by remember { mutableStateOf(Log.tail(300)) }
     var serverUrl by remember { mutableStateOf(Store.baseUrl) }
-    var nearby by remember { mutableStateOf<Nearby?>(null) }
-    var nearbyMsg by remember { mutableStateOf<String?>(null) }
-    var locating by remember { mutableStateOf(false) }
-    var nearbyTries by remember { mutableIntStateOf(0) }
+    var myLoc by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var ownSector by remember { mutableStateOf<String?>(null) }
+    var autoMsg by remember { mutableStateOf<String?>(null) }
     val badSignature = Security.signatureMatches(ctx) == false
 
     LaunchedEffect(Unit) {
@@ -143,49 +146,33 @@ private fun Root() {
         }
     }
 
-    suspend fun loadNearby(fresh: Boolean = false) {
-        locating = true
-        nearbyMsg = null
-        try {
-            val loc = withContext(Dispatchers.IO) { Loc.current(ctx, fresh = fresh) }
-            if (loc == null) {
-                nearbyMsg = "Нет координат: включите геолокацию"
-                return
-            }
-            Log.info("ui", "loc ok")
-            val (n, fallback) = withContext(Dispatchers.IO) {
-                try {
-                    val raw = Api.nearby(loc.first, loc.second)
-                    LocalHub.augment(raw, loc.first, loc.second) to false
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Причина без координат и cookie: только код или класс ошибки.
-                    Log.warn("ui", "nearby failed: ${(e as? ApiException)?.code ?: e::class.simpleName}")
-                    // Диспетчер недоступен: личный замер всё равно показываем.
-                    (LocalHub.localOnly(loc.first, loc.second, Config.RADIUS_KM) ?: throw e) to true
-                }
-            }
-            if (fallback) nearbyMsg = "Диспетчер недоступен: только личный замер"
-            nearby = n
-            Log.info("ui", "nearby here=${n.here.size} ring=${n.ring.size} pending=${n.pending}")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            nearbyMsg = e.message
-            Log.error("ui", "nearby failed", e)
-        } finally {
-            locating = false
+    suspend fun locateAndReport() {
+        if (!Loc.hasPermission(ctx)) return
+        val loc = withContext(Dispatchers.IO) { Loc.current(ctx) } ?: run {
+            autoMsg = "Нет координат: включите геолокацию"
+            return
+        }
+        myLoc = loc
+        ownSector = Sectors.of(loc.first, loc.second)?.id
+        autoMsg = null
+        withContext(Dispatchers.IO) {
+            runCatching { LocalHub.measureHere(loc.first, loc.second) }
+                .onFailure { Log.warn("auto", "локальный замер: ${it.message}") }
         }
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) scope.launch { nearbyTries = 0; loadNearby() }
-        else nearbyMsg = "Без геолокации доступны только якоря"
+        if (granted) scope.launch { locateAndReport(); refresh() }
+        else autoMsg = "Без геолокации карта покажет только данные сервера"
     }
-    fun locate() {
-        if (!Loc.hasPermission(ctx)) permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-        else scope.launch { nearbyTries = 0; loadNearby(fresh = true) }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch { refresh(); locateAndReport() }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -194,14 +181,22 @@ private fun Root() {
             runCatching { manifest = Api.latest() }.onFailure { Log.warn("ota", it.message ?: "check failed") }
         }
         refresh()
-        if (Loc.hasPermission(ctx)) loadNearby()
+        if (Loc.hasPermission(ctx)) locateAndReport()
+        else permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        while (true) {
+            delay(45_000)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) refresh()
+        }
     }
 
-    LaunchedEffect(nearby?.pending) {
-        if ((nearby?.pending ?: 0) > 0 && nearbyTries < 3 && !locating) {
-            delay(11000)
-            nearbyTries++
-            loadNearby()
+    LaunchedEffect(Unit) {
+        if (badSignature) return@LaunchedEffect
+        while (true) {
+            delay(4 * 60_000)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                locateAndReport()
+                refresh()
+            }
         }
     }
 
@@ -240,16 +235,9 @@ private fun Root() {
                             fontSize = 13.sp,
                         )
                     }
-                    TextButton(onClick = {
-                        scope.launch {
-                            refresh()
-                            if (nearby != null) loadNearby(fresh = true)
-                        }
-                    }, enabled = !loading) {
-                        Text(if (loading) "…" else "Обновить")
-                    }
                 }
                 error?.let { Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) }
+                autoMsg?.let { Text(it, color = Color(0xFFFFB74D), fontSize = 12.sp) }
                 if (Updater.updateAvailable(manifest)) {
                     Card(Modifier.fillMaxWidth().padding(top = 8.dp), colors = CardDefaults.cardColors(containerColor = Dark.surfaceVariant)) {
                         Column(Modifier.padding(12.dp)) {
@@ -286,25 +274,25 @@ private fun Root() {
         },
         bottomBar = {
             NavigationBar(containerColor = Dark.surface) {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("₽") }, label = { Text("Кэфы") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1; logLines = Log.tail(300) }, icon = { Text("≡") }, label = { Text("Логи") })
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("◎") }, label = { Text("Карта") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("⇄") }, label = { Text("Сервер") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Text("⚙") }, label = { Text("Настройки") })
             }
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             when (tab) {
-                0 -> Rates(snapshot, tariff, nearby, nearbyMsg, locating, onLocate = { locate() }) { t ->
-                    tariff = t
-                    Store.tariff = t
-                }
-                1 -> Logs(logLines, onRefresh = { logLines = Log.tail(300) }, onSend = {
-                    scope.launch {
-                        val n = runCatching { withContext(Dispatchers.IO) { Api.sendLogs(logLines) } }
-                        updateMsg = n.fold({ "Отправлено строк: $it" }, { "Ошибка: ${it.message}" })
-                        logLines = Log.tail(300)
-                    }
-                }, message = updateMsg)
+                0 -> MapScreen(
+                    snapshot = snapshot,
+                    tariff = tariff,
+                    ownSector = ownSector,
+                    myLoc = myLoc,
+                    onTariff = { t ->
+                        tariff = t
+                        Store.tariff = t
+                    },
+                )
+                1 -> ServerTab(snapshot, error, loading, onCheck = { scope.launch { refresh() } })
                 else -> Settings(
                     serverUrl = serverUrl,
                     onServerUrl = { serverUrl = it },
@@ -653,5 +641,60 @@ private fun Settings(
             fontSize = 11.sp,
             color = Color(0xFF6B7480),
         )
+    }
+}
+
+@Composable
+private fun ServerTab(snapshot: Snapshot?, error: String?, loading: Boolean, onCheck: () -> Unit) {
+    val now = System.currentTimeMillis()
+    val updated = snapshot?.updatedAt?.toLongOrNull()
+    val sectorsWithData = snapshot?.sectors?.map { it.id }?.distinct()?.size ?: 0
+    val state = when {
+        error != null -> "нет связи" to Color(0xFFFF6B6B)
+        snapshot == null -> "нет данных" to Color(0xFFB8C0CC)
+        snapshot.stoppedReason != null -> "остановлен: ${snapshot.stoppedReason}" to Color(0xFFFF6B6B)
+        snapshot.degraded -> "деградация" to Color(0xFFFFB74D)
+        snapshot.stale -> "данные устарели" to Color(0xFFFFB74D)
+        else -> "работает" to Color(0xFF7ED99A)
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Text("Сервер", fontWeight = FontWeight.Bold)
+        Text(Store.baseUrl, fontSize = 12.sp, color = Color(0xFFB8C0CC), modifier = Modifier.padding(top = 4.dp))
+        Row(Modifier.padding(top = 10.dp)) {
+            Text("Состояние: ", fontSize = 13.sp)
+            Text(state.first, fontSize = 13.sp, color = state.second, fontWeight = FontWeight.SemiBold)
+        }
+        Text("Секторов с данными: $sectorsWithData из 20", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+        Text("Кэфов в снимке: ${snapshot?.cells?.size ?: 0}", fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        if (updated != null) Text("Снимок: ${ago(now - updated)} назад", fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        val reportAt = Store.lastReportAt
+        Text(
+            "Передача кэфа: " + if (reportAt > 0) "да (${ago(now - reportAt)} назад)" else "ещё не было",
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        Store.lastReportSector?.let { Text("Последний report: $it", fontSize = 12.sp, color = Color(0xFFB8C0CC)) }
+        if (Loc.hasPermission(LocalContext.current)) {
+            Text("Свой сектор: ${Store.lastReportSector ?: "не определён"}", fontSize = 12.sp, color = Color(0xFFB8C0CC), modifier = Modifier.padding(top = 2.dp))
+        }
+        Button(onClick = onCheck, enabled = !loading, modifier = Modifier.padding(top = 14.dp)) {
+            Text(if (loading) "Проверяем…" else "Проверить связь")
+        }
+        error?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFF6B6B), modifier = Modifier.padding(top = 8.dp)) }
+        HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+        Text(
+            "Сервер обновляет кэфы автоматически и принимает report водителей. Ручного обновления кэфа нет.",
+            fontSize = 11.sp,
+            color = Color(0xFF6B7480),
+        )
+    }
+}
+
+private fun ago(ms: Long): String {
+    val s = (ms.coerceAtLeast(0L)) / 1000
+    return when {
+        s < 60 -> "$s с"
+        s < 3600 -> "${s / 60} мин"
+        else -> "${s / 3600} ч"
     }
 }

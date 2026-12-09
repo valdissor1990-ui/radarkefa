@@ -6,6 +6,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import org.maplibre.android.MapLibre
 import java.util.concurrent.TimeUnit
 
 class App : Application() {
@@ -13,6 +14,7 @@ class App : Application() {
         super.onCreate()
         Store.init(this)
         Log.init(this)
+        MapLibre.getInstance(this)
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             Log.crash(e)
             Thread.getDefaultUncaughtExceptionHandler()?.uncaughtException(t, e)

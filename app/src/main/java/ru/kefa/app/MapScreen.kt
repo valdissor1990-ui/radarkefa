@@ -1,0 +1,359 @@
+package ru.kefa.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import ru.kefa.core.Config
+import ru.kefa.core.Sectors
+import java.util.Locale
+
+private const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+private const val SRC = "kefa-sectors"
+private const val FILL = "kefa-fill"
+private const val OUTLINE = "kefa-outline"
+private const val OWN = "kefa-own"
+private const val LABELS = "kefa-labels"
+private const val ME = "kefa-me"
+
+@Composable
+fun MapScreen(
+    snapshot: Snapshot?,
+    tariff: String,
+    ownSector: String?,
+    myLoc: Pair<Double, Double>?,
+    onTariff: (String) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val now = System.currentTimeMillis()
+    val values = remember(snapshot, tariff, now / 30_000) {
+        snapshot?.sectors.orEmpty()
+            .filter { it.tariff == tariff }
+            .mapNotNull { s -> SectorMerge.value(s, System.currentTimeMillis())?.let { s.id to it } }
+            .toMap()
+    }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var styleReady by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
+    val mapView = remember { MapView(ctx).apply { onCreate(null) } }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        mapView.onStart()
+        mapView.onResume()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            mapView.onPause()
+            mapView.onStop()
+            mapView.onDestroy()
+        }
+    }
+
+    LaunchedEffect(mapView) {
+        mapView.getMapAsync { map ->
+            mapRef = map
+            map.cameraPosition = CameraPosition.Builder()
+                .target(LatLng(56.9999, 40.9739))
+                .zoom(10.9)
+                .build()
+            map.uiSettings.isRotateGesturesEnabled = false
+            map.uiSettings.isAttributionEnabled = true
+            map.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
+                installLayers(style, geoJson(values, ownSector, myLoc))
+                styleReady = true
+            }
+            map.addOnMapClickListener { ll ->
+                selected = Sectors.of(ll.latitude, ll.longitude)?.id
+                true
+            }
+        }
+        delay(12_000)
+        if (!styleReady) failed = true
+    }
+
+    LaunchedEffect(styleReady, values, ownSector, myLoc) {
+        if (!styleReady) return@LaunchedEffect
+        mapRef?.style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(geoJson(values, ownSector, myLoc))
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        Row(
+            Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Config.tariffs.forEach { t ->
+                FilterChip(
+                    selected = tariff == t.id,
+                    onClick = { onTariff(t.id) },
+                    label = { Text(t.name) },
+                )
+            }
+        }
+
+        if (!styleReady) {
+            Box(Modifier.fillMaxSize().background(Dark.background.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
+                if (failed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Карта недоступна, показываем схему секторов", color = Color(0xFFB8C0CC))
+                        TextButton(onClick = {
+                            failed = false
+                            mapRef?.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
+                                installLayers(style, geoJson(values, ownSector, myLoc))
+                                styleReady = true
+                            }
+                        }) { Text("Повторить") }
+                    }
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(color = Color(0xFFFFD54A))
+                        Text("Загружаем карту…", color = Color(0xFFB8C0CC))
+                    }
+                }
+            }
+            SectorGrid(values, ownSector, selected, onSelect = { selected = it })
+        }
+
+        val s = selected?.let { Sectors.byId(it) }
+        val v = s?.let { values[it.id] }
+        if (s != null) {
+            SectorCard(
+                name = s.name,
+                v = v,
+                isOwn = s.id == ownSector,
+                onClose = { selected = null },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}
+
+private fun installLayers(style: Style, json: String) {
+    style.addSource(GeoJsonSource(SRC, json))
+    style.addLayer(
+        FillLayer(FILL, SRC).withProperties(
+            PropertyFactory.fillColor(Expression.get("color")),
+            PropertyFactory.fillOpacity(0.45f),
+        )
+    )
+    style.addLayer(
+        LineLayer(OUTLINE, SRC).withProperties(
+            PropertyFactory.lineColor(Expression.get("color")),
+            PropertyFactory.lineWidth(1f),
+        )
+    )
+    style.addLayer(
+        LineLayer(OWN, SRC).withProperties(
+            PropertyFactory.lineColor("#FFFFFF"),
+            PropertyFactory.lineWidth(3.5f),
+        ).withFilter(Expression.eq(Expression.get("own"), Expression.literal(true)))
+    )
+    style.addLayer(
+        SymbolLayer(LABELS, SRC).withProperties(
+            PropertyFactory.textField(Expression.get("label")),
+            PropertyFactory.textSize(11f),
+            PropertyFactory.textColor("#FFFFFF"),
+            PropertyFactory.textHaloColor("#101214"),
+            PropertyFactory.textHaloWidth(2f),
+            PropertyFactory.textAllowOverlap(true),
+            PropertyFactory.textIgnorePlacement(true),
+            PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+        )
+    )
+    style.addLayer(
+        CircleLayer(ME, SRC).withProperties(
+            PropertyFactory.circleRadius(6f),
+            PropertyFactory.circleColor("#FFFFFF"),
+            PropertyFactory.circleStrokeColor("#101214"),
+            PropertyFactory.circleStrokeWidth(2f),
+        ).withFilter(Expression.eq(Expression.get("id"), Expression.literal("me")))
+    )
+}
+
+private fun geoJson(values: Map<String, SectorValue>, own: String?, loc: Pair<Double, Double>?): String {
+    val features = JSONArray()
+    for (s in Sectors.all) {
+        val v = values[s.id]
+        val ring = JSONArray()
+            .put(JSONArray().put(s.lonMin).put(s.latMin))
+            .put(JSONArray().put(s.lonMax).put(s.latMin))
+            .put(JSONArray().put(s.lonMax).put(s.latMax))
+            .put(JSONArray().put(s.lonMin).put(s.latMax))
+            .put(JSONArray().put(s.lonMin).put(s.latMin))
+        val props = JSONObject()
+            .put("id", s.id)
+            .put("kef", v?.kef ?: JSONObject.NULL)
+            .put("color", kefColor(v?.kef))
+            .put("label", label(v))
+            .put("own", s.id == own)
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put("properties", props)
+                .put("geometry", JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring)))
+        )
+    }
+    if (loc != null) {
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put("properties", JSONObject().put("id", "me"))
+                .put(
+                    "geometry",
+                    JSONObject().put("type", "Point")
+                        .put("coordinates", JSONArray().put(loc.second).put(loc.first))
+                )
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+}
+
+private fun kefColor(k: Double?): String = when {
+    k == null -> "#39414C"
+    k < 1.2 -> "#7ED99A"
+    k < 1.6 -> "#FFD54A"
+    k < 2.2 -> "#FFA726"
+    else -> "#FF5252"
+}
+
+private fun label(v: SectorValue?): String {
+    if (v == null) return ""
+    val rub = when {
+        v.lowRub != null && v.highRub != null && v.lowRub != v.highRub -> "${v.lowRub}–${v.highRub} ₽"
+        v.rub != null -> "${v.rub} ₽"
+        else -> ""
+    }
+    val k = v.kef?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+    return listOf(rub, k).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+private fun sectorColor(v: SectorValue?): Color = Color(android.graphics.Color.parseColor(kefColor(v?.kef)))
+
+@Composable
+private fun SectorGrid(
+    values: Map<String, SectorValue>,
+    own: String?,
+    selected: String?,
+    onSelect: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(top = 56.dp, bottom = 120.dp, start = 10.dp, end = 10.dp)) {
+        for (row in 0 until Sectors.ROWS) {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                for (col in 0 until Sectors.COLS) {
+                    val s = Sectors.all[row * Sectors.COLS + col]
+                    val v = values[s.id]
+                    val color = sectorColor(v)
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(2.dp)
+                            .background(color.copy(alpha = if (s.id == own) 0.9f else 0.45f), RoundedCornerShape(4.dp))
+                            .clickable { onSelect(s.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            v?.rub?.let { "$it ₽" } ?: "—",
+                            fontSize = 13.sp,
+                            fontWeight = if (s.id == own || s.id == selected) FontWeight.Bold else FontWeight.Normal,
+                            color = Color(0xFF101214),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectorCard(name: String, v: SectorValue?, isOwn: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Card(
+        modifier.fillMaxWidth().padding(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Dark.surface),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (isOwn) Text(" · ваш сектор", fontSize = 11.sp, color = Color(0xFF7ED99A))
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onClose) { Text("Закрыть") }
+            }
+            if (v == null) {
+                Text("Нет данных: сектор ещё не измерен", fontSize = 12.sp, color = Color(0xFF8A93A0))
+                return@Column
+            }
+            val rub = when {
+                v.lowRub != null && v.highRub != null && v.lowRub != v.highRub -> "${v.lowRub}–${v.highRub} ₽"
+                v.rub != null -> "${v.rub} ₽"
+                else -> "—"
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(rub, fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD54A))
+                Spacer(Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("кэф ${v.kef?.let { String.format(Locale.US, "%.2f", it) } ?: "—"}", fontSize = 13.sp)
+                    Text("${v.note} · ${v.ageSec} с назад", fontSize = 11.sp, color = Color(0xFFB8C0CC))
+                }
+            }
+        }
+    }
+}

@@ -29,6 +29,25 @@ data class Cell(
 
 data class Sector(val dir: String, val bearing: Int, val distanceKm: Double, val cells: List<Cell>)
 
+/** Одно показание источника по сектору и тарифу. */
+data class Reading(
+    val kef: Double,
+    val extraRub: Int?,
+    val atMs: Long,
+    val count: Int = 1,
+)
+
+/** Серверный блок сектора: замер диспетчера и данные водителей раздельно. */
+data class SectorCell(
+    val id: String,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val tariff: String,
+    val dispatch: Reading?,
+    val drivers: Reading?,
+)
+
 /** Ответ /api/at: замер в точке водителя и 4 луча по 1 км. */
 data class Nearby(
     val probe: String?,
@@ -52,6 +71,7 @@ data class Snapshot(
     val offeredCells: Int,
     val notOfferedCount: Int,
     val cells: List<Cell>,
+    val sectors: List<SectorCell> = emptyList(),
 ) {
     fun forTariff(t: String): List<Cell> = if (t.isBlank()) cells else cells.filter { it.tariff == t }
 }
@@ -141,7 +161,35 @@ object Parse {
             offeredCells = o.optInt("offeredCells", cells.size),
             notOfferedCount = o.optInt("notOfferedCount"),
             cells = cells,
+            sectors = sectors(o),
         )
+    }
+
+    private fun reading(o: JSONObject?): Reading? {
+        if (o == null || o.isNull("kef")) return null
+        val kef = d(o, "kef") ?: return null
+        val at = l(o, "measuredAt") ?: l(o, "observedAtMs") ?: return null
+        return Reading(kef, l(o, "extraRub")?.toInt(), at, o.optInt("count", 1))
+    }
+
+    fun sectors(root: JSONObject): List<SectorCell> {
+        val arr = root.optJSONArray("sectors") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").ifBlank { return@mapNotNull null }
+            val tariff = o.optString("tariff").ifBlank { return@mapNotNull null }
+            val lat = d(o, "lat") ?: return@mapNotNull null
+            val lon = d(o, "lon") ?: return@mapNotNull null
+            SectorCell(
+                id = id,
+                name = o.optString("name", id),
+                lat = lat,
+                lon = lon,
+                tariff = tariff,
+                dispatch = reading(o.optJSONObject("dispatch")),
+                drivers = reading(o.optJSONObject("drivers")),
+            )
+        }
     }
 
     fun manifest(raw: String): OtaManifest? = runCatching {

@@ -49,6 +49,9 @@ object LocalHub {
         return LocalMerge.apply(n, m, lat, lon, Config.RADIUS_KM, System.currentTimeMillis())
     }
 
+    /** Единственный замер точки для карты: свежий, с отправкой report. */
+    fun measureHere(lat: Double, lon: Double): LocalMeasure? = measure(lat, lon)
+
     /** Диспетчер недоступен: показываем хотя бы личный замер. */
     fun localOnly(lat: Double, lon: Double, radiusKm: Double): Nearby? {
         val m = measure(lat, lon) ?: return null

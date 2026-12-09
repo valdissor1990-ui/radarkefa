@@ -161,10 +161,7 @@ class HttpServer(private val port: Int) {
                 if (lat == null || lon == null) return respond(out, 400, error("lat/lon required"))
                 val radius = (query["radiusKm"]?.toDoubleOrNull() ?: Config.RADIUS_KM).coerceIn(0.2, 5.0)
                 val dirs = query["dirs"]?.toIntOrNull() ?: 4
-                if (Engine.pointNow(lat, lon).isNullOrEmpty()) {
-                    val measured = runBlocking { Engine.measureHere(lat, lon) }
-                    if (!measured) Engine.enqueue(lat, lon)
-                }
+                if (Engine.pointNow(lat, lon).isNullOrEmpty()) Engine.enqueue(lat, lon)
                 respond(out, 200, Engine.nearbyJson(lat, lon, radius, dirs).toString())
             }
 
