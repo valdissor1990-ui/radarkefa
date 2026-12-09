@@ -20,6 +20,11 @@ data class Cell(
     val lastError: String?,
     val source: Source = Source.DISPATCH,
     val observedAtMs: Long? = null,
+    /** Диапазон рублей при расхождении источников; null — одна цифра. */
+    val lowRub: Int? = null,
+    val highRub: Int? = null,
+    /** Короткая пометка: «локально», «расхождение», «локально недоступно». */
+    val mergeNote: String? = null,
 )
 
 data class Sector(val dir: String, val bearing: Int, val distanceKm: Double, val cells: List<Cell>)

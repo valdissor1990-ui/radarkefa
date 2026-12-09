@@ -78,11 +78,11 @@ fun KefaTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = Dark, content = content)
 }
 
-private fun rubText(v: Int?): String = v?.let { if (it > 0) "+$it ₽" else "0 ₽" } ?: "—"
+fun rubText(v: Int?): String = v?.let { if (it > 0) "+$it ₽" else "0 ₽" } ?: "—"
 private fun rateText(v: Double?): String = v?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
 private fun rateLine(c: Cell): String =
     "${c.tariffName} · ${rateText(c.perKm)} ₽/км · ${rateText(c.perMin)} ₽/мин"
-private fun statusNote(c: Cell): String = when {
+private fun statusNote(c: Cell): String = (when {
     c.baseDrift -> "ставка ниже базы"
     c.status == "ok" -> c.ageSec?.let { "обновлено $it с назад" } ?: "свежо"
     c.status == "stale" -> "устарело" + (c.ageSec?.let { " · $it с" } ?: "")
@@ -90,7 +90,7 @@ private fun statusNote(c: Cell): String = when {
     c.status == "not_offered" -> "тариф не отдаётся в точке"
     c.status == "bad_data" -> "битые данные"
     else -> "нет замера"
-}
+}) + srcNote(c)
 private fun statusColor(c: Cell): Color =
     if (c.status == "ok" && !c.baseDrift) Color(0xFF7ED99A) else Color(0xFFFFB74D)
 private fun pick(cells: List<Cell>): Cell? =
@@ -149,7 +149,10 @@ private fun Root() {
                 nearbyMsg = "Нет координат: включите геолокацию"
                 return
             }
-            val n = withContext(Dispatchers.IO) { Api.nearby(loc.first, loc.second) }
+            val n = withContext(Dispatchers.IO) {
+                val raw = Api.nearby(loc.first, loc.second)
+                LocalHub.augment(raw, loc.first, loc.second)
+            }
             nearby = n
             Log.info("ui", "nearby here=${n.here.size} ring=${n.ring.size} pending=${n.pending}")
         } catch (e: Exception) {
@@ -414,7 +417,7 @@ private fun NearbySection(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            rubText(here.extraRub),
+                            rubCell(here),
                             fontSize = 34.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (here.extraRub == null) Color(0xFF6B7480) else Color(0xFFFFD54A),
@@ -456,7 +459,7 @@ private fun SectorCard(s: Sector, cells: List<Cell>, modifier: Modifier = Modifi
                 Text("${s.distanceKm} км", fontSize = 10.sp, color = Color(0xFF8A93A0))
             }
             Text(
-                rubText(c?.extraRub),
+                c?.let { rubCell(it) } ?: "—",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (c?.extraRub == null) Color(0xFF6B7480) else Color(0xFFFFD54A),
@@ -481,7 +484,7 @@ private fun CellCard(c: Cell) {
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    rubText(c.extraRub),
+                    rubCell(c),
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (c.extraRub == null) Color(0xFF6B7480) else Color(0xFFFFD54A),
