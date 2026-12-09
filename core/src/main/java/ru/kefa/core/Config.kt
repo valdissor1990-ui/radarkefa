@@ -47,6 +47,16 @@ object Config {
     const val POINT_QUEUE_MAX = 16
     const val POINT_MAX_OFFSET_DEG = 0.15
 
+    // Секторная карта и краудсорсинг: единые границы с RatesMath.baseDrift.
+    const val MIN_KEF = 0.9
+    const val MAX_KEF = 5.0
+    const val REPORT_TTL_MS = 4 * 60_000L
+    const val REPORT_ACCEPT_MS = 10 * 60_000L
+    const val DISPATCH_TTL_MS = 5 * 60_000L
+    const val LOCAL_TTL_MS = 90_000L
+    const val LOCAL_FALLBACK_MS = 4 * 60_000L
+    const val SECTORS_PER_PASS = 5
+
     private val DIRS = listOf("С" to 0.0, "В" to 90.0, "Ю" to 180.0, "З" to 270.0)
 
     fun dirs(count: Int): List<Pair<String, Double>> = if (count >= 8) {
