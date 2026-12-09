@@ -3,6 +3,7 @@ package ru.kefa.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import ru.kefa.core.Config
 import ru.kefa.core.local.LocalMeasure
 import ru.kefa.core.model.Observation
 import ru.kefa.core.model.ObservationStatus
@@ -45,6 +46,30 @@ class LocalMergeTest {
     )
 
     private fun nearby(c: Cell) = Nearby(null, 1.0, listOf(c), emptyList(), 0, false)
+
+    @Test
+    fun `без диспетчера строится точка и лучи`() {
+        val lat = 56.9999
+        val lon = 40.9739
+        val (dLat, dLon) = Config.destPoint(lat, lon, 0.0, 1.0)
+        val north = Config.pointId(dLat, dLon)
+        val m = LocalMeasure(
+            here = listOf(local(1.0, 0, now)),
+            ring = listOf(local(1.0, 0, now).copy(cellId = "$north:econom")),
+            cached = false,
+        )
+        val n = LocalMerge.localNearby(m, lat, lon, 1.0, now)!!
+        assertEquals(1, n.here.size)
+        assertEquals(1, n.ring.size)
+        assertEquals("С", n.ring.single().dir)
+        assertEquals(Source.LOCAL, n.ring.single().cells.single().source)
+        assertEquals("локально", n.ring.single().cells.single().mergeNote)
+    }
+
+    @Test
+    fun `пустой локальный замер не строит ответ`() {
+        assertNull(LocalMerge.localNearby(LocalMeasure(emptyList(), emptyList(), false), 56.9999, 40.9739, 1.0, now))
+    }
 
     @Test
     fun `без локального замера ответ не меняется`() {

@@ -149,9 +149,15 @@ private fun Root() {
                 nearbyMsg = "Нет координат: включите геолокацию"
                 return
             }
+            Log.info("ui", "loc=${"%.3f".format(loc.first)},${"%.3f".format(loc.second)}")
             val n = withContext(Dispatchers.IO) {
-                val raw = Api.nearby(loc.first, loc.second)
-                LocalHub.augment(raw, loc.first, loc.second)
+                runCatching {
+                    val raw = Api.nearby(loc.first, loc.second)
+                    LocalHub.augment(raw, loc.first, loc.second)
+                }.getOrElse { e ->
+                    // Диспетчер недоступен: личный замер всё равно показываем.
+                    LocalHub.localOnly(loc.first, loc.second, 1.0) ?: throw e
+                }
             }
             nearby = n
             Log.info("ui", "nearby here=${n.here.size} ring=${n.ring.size} pending=${n.pending}")
