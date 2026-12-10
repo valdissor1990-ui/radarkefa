@@ -44,6 +44,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngQuad
 import org.maplibre.android.maps.MapLibreMap
@@ -109,6 +110,7 @@ fun MapScreen(
     var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
+    var centered by remember { mutableStateOf(false) }
     val mapView = remember { MapView(ctx).apply { onCreate(null) } }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -186,6 +188,15 @@ fun MapScreen(
             Log.warn("map", "style not ready after 15s")
             failed = true
         }
+    }
+
+    // Свой сектор должен быть в кадре: центрируем карту на первом фиксе.
+    LaunchedEffect(styleReady, myLoc) {
+        val map = mapRef ?: return@LaunchedEffect
+        val loc = myLoc ?: return@LaunchedEffect
+        if (!styleReady || centered) return@LaunchedEffect
+        centered = true
+        map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loc.first, loc.second), 11.0), 800)
     }
 
     LaunchedEffect(styleReady, values, ownSector, myLoc) {
