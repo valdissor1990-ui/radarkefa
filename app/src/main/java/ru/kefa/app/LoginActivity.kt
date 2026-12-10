@@ -181,15 +181,9 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
             return
         }
         if (finished) return
-        Store.cookie = cookie
-        if (Store.cookie != cookie) {
+        val acct = Store.addAccount(cookie, uid)
+        if (acct == null) {
             Log.warn("auth", "cookie seal failed")
-            finish("Не удалось сохранить cookie в хранилище устройства.")
-            return
-        }
-        Store.userId = uid
-        if (!Store.localReady) {
-            Log.warn("auth", "store not ready after save")
             finish("Не удалось сохранить cookie в хранилище устройства.")
             return
         }
@@ -209,8 +203,7 @@ private fun LoginWeb(restore: Boolean, onDone: (String) -> Unit, onCancel: () ->
                         status = "Яндекс просит капчу: пройдите её на странице и нажмите «Проверить снова»."
                     (e as? ApiError)?.code == 401 || (e as? ApiError)?.code == 403 -> {
                         // Мёртвую пару не оставляем: иначе замеры молча ходят с мёртвой cookie.
-                        Store.cookie = ""
-                        Store.userId = ""
+                        Store.removeAccount(acct)
                         finish("Сессия не принята Яндексом (${e.message}). Войдите заново.")
                     }
                     else -> finish("Сессия сохранена, проверка не прошла: ${e.message}")

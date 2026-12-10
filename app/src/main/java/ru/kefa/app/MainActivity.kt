@@ -538,6 +538,7 @@ private fun Settings(
 ) {
     var cookie by remember { mutableStateOf(Store.cookie) }
     var uid by remember { mutableStateOf(Store.userId) }
+    var accts by remember { mutableStateOf(Store.accounts()) }
     var showCookie by remember { mutableStateOf(false) }
     var authMsg by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
@@ -547,6 +548,7 @@ private fun Settings(
             ?: if (res.resultCode == android.app.Activity.RESULT_OK) "Готово" else "Вход отменён"
         cookie = Store.cookie
         uid = Store.userId
+        accts = Store.accounts()
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Сервер", fontWeight = FontWeight.Bold)
@@ -561,11 +563,37 @@ private fun Settings(
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
         Text("Яндекс", fontWeight = FontWeight.Bold)
         Text(
-            if (Store.localReady) "Вошёл: ${maskUser(Store.userId)}" else "Не вошёл — замеры не идут",
+            if (Store.localReady) "Аккаунт: ${maskUser(Store.userId)}" else "Не вошёл — замеры не идут",
             fontSize = 13.sp,
             color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
             modifier = Modifier.padding(top = 4.dp),
         )
+        if (accts.size > 1) {
+            Text("Аккаунты переключаются автоматически при лимите", fontSize = 11.sp, color = Color(0xFF8A93A0), modifier = Modifier.padding(top = 8.dp))
+            accts.forEach { a ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = a.active,
+                        onClick = {
+                            Store.switchAccount(a.id)
+                            cookie = Store.cookie
+                            uid = Store.userId
+                            accts = Store.accounts()
+                        },
+                        label = { Text(maskUser(a.userId), fontSize = 12.sp) },
+                    )
+                    if (!a.active) {
+                        TextButton(onClick = {
+                            Store.removeAccount(a.id)
+                            cookie = Store.cookie
+                            uid = Store.userId
+                            accts = Store.accounts()
+                            authMsg = "Аккаунт удалён"
+                        }) { Text("Удалить", fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
         Text(sessionText(), fontSize = 11.sp, color = sessionColor(), modifier = Modifier.padding(top = 2.dp))
         val reportAt = Store.lastReportAt
         Text(
@@ -778,7 +806,7 @@ private fun Settings(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     authLauncher.launch(Intent(ctx, LoginActivity::class.java))
-                }) { Text("Войти в Яндекс") }
+                }) { Text("Добавить аккаунт") }
                 if (Store.localReady) {
                     TextButton(onClick = {
                         authLauncher.launch(
@@ -786,16 +814,16 @@ private fun Settings(
                         )
                     }) { Text("Восстановить сессию") }
                     TextButton(onClick = {
-                        Store.cookie = ""
-                        Store.userId = ""
+                        Store.removeAccount(Store.activeAcct)
                         runCatching {
                             val cm = CookieManager.getInstance()
                             cm.removeAllCookies { cm.flush() }
                         }
-                        cookie = ""
-                        uid = ""
-                        authMsg = "Сессия удалена"
-                    }) { Text("Выйти") }
+                        cookie = Store.cookie
+                        uid = Store.userId
+                        accts = Store.accounts()
+                        authMsg = "Аккаунт удалён"
+                    }) { Text("Удалить аккаунт") }
                 }
             }
             authMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 6.dp)) }
@@ -830,11 +858,21 @@ private fun Settings(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                 Button(onClick = {
-                    Store.cookie = cookie.trim()
-                    Store.userId = uid
-                    onCheckSession(Store.cookie, Store.userId)
+                    if (Store.addAccount(cookie.trim(), uid) == null) {
+                        authMsg = "Не удалось сохранить аккаунт"
+                    } else {
+                        cookie = Store.cookie
+                        uid = Store.userId
+                        accts = Store.accounts()
+                        onCheckSession(Store.cookie, Store.userId)
+                    }
                 }) { Text("Сохранить и проверить") }
-                TextButton(onClick = { cookie = ""; uid = ""; Store.cookie = ""; Store.userId = "" }) {
+                TextButton(onClick = {
+                    Store.removeAccount(Store.activeAcct)
+                    cookie = Store.cookie
+                    uid = Store.userId
+                    accts = Store.accounts()
+                }) {
                     Text("Стереть")
                 }
             }

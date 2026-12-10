@@ -19,7 +19,11 @@ object LocalHub {
     private fun measure(lat: Double, lon: Double): LocalMeasure? {
         if (!Store.localReady) return null
         return try {
-            val m = source.measure(Store.cookie, Store.userId, lat, lon)
+            var m = source.measure(Store.cookie, Store.userId, lat, lon)
+            // Мёртвая сессия или лимит: пробуем следующий аккаунт, если он есть.
+            if (m.error == "сессия истекла" || m.error == "пауза после лимита" || m.error == "429") {
+                if (Store.nextAccount()) m = source.measure(Store.cookie, Store.userId, lat, lon)
+            }
             Store.sessionAt = System.currentTimeMillis()
             Store.sessionState = when {
                 m.error == null -> "ok"

@@ -12,6 +12,24 @@ object Store {
 
     fun init(context: Context) {
         p = context.getSharedPreferences("kefa", Context.MODE_PRIVATE)
+        normalizeActive()
+    }
+
+    /** Активный аккаунт всегда живой, если живой есть хоть один. */
+    private fun normalizeActive() {
+        val saved = p.getString("activeAcct", "0")
+        val ready = acctIds.filter { cookieOf(it).isNotBlank() && userIdOf(it).isNotBlank() }
+        val target = pickAccount(saved, acctIds, ready)
+        if (target != saved) p.edit().putString("activeAcct", target).apply()
+    }
+
+    /** Живой сохранённый → первый живой → сохранённый → первый. */
+    internal fun pickAccount(saved: String?, ids: List<String>, ready: Collection<String>): String {
+        if (ids.isEmpty()) return "0"
+        return saved?.takeIf { it in ready }
+            ?: ids.firstOrNull { it in ready }
+            ?: saved?.takeIf { it in ids }
+            ?: ids.first()
     }
 
     var baseUrl: String
@@ -52,40 +70,127 @@ object Store {
         get() = p.getLong("lastNonce", 0L)
         set(v) = p.edit().putLong("lastNonce", v).apply()
 
+    /** id аккаунтов через запятую; "0" — пара cookie/userId из старых версий. */
+    private val acctIds: List<String>
+        get() = (p.getString("acctIds", "0") ?: "0")
+            .split(',').filter { it.isNotBlank() }.distinct().ifEmpty { listOf("0") }
+
+    private fun key(id: String, name: String) = if (id == "0") name else "$name$id"
+
+    var activeAcct: String
+        get() = p.getString("activeAcct", "0")?.takeIf { it in acctIds } ?: acctIds.first()
+        set(v) = if (v in acctIds) p.edit().putString("activeAcct", v).apply() else Unit
+
+    private fun cookieOf(id: String): String =
+        p.getString(key(id, "cookie"), null)?.let { Crypto.open(it) } ?: ""
+
+    private fun userIdOf(id: String): String {
+        val raw = p.getString(key(id, "userId"), null) ?: return ""
+        Crypto.open(raw)?.let { return it }
+        // Старые установки: id лежал открытым текстом.
+        if (Cookies.isUserId(raw)) {
+            runCatching { Crypto.seal(raw) }.getOrNull()
+                ?.let { p.edit().putString(key(id, "userId"), it).apply() }
+            return raw
+        }
+        return ""
+    }
+
+    private fun writeCookie(id: String, v: String): Boolean {
+        val sealed = runCatching { Crypto.seal(v) }.getOrNull() ?: return false
+        p.edit().putString(key(id, "cookie"), sealed).apply()
+        return true
+    }
+
+    private fun writeUserId(id: String, v: String): Boolean {
+        val sealed = runCatching { Crypto.seal(v) }.getOrNull() ?: return false
+        p.edit().putString(key(id, "userId"), sealed).apply()
+        return true
+    }
+
     var cookie: String
-        get() = p.getString("cookie", null)?.let { Crypto.open(it) } ?: ""
+        get() = cookieOf(activeAcct)
         set(v) {
             if (v.isBlank()) {
-                p.edit().remove("cookie").apply()
+                p.edit().remove(key(activeAcct, "cookie")).apply()
                 return
             }
             // При сбое keystore старую пару не оставляем: иначе повторится чужой аккаунт.
-            val sealed = runCatching { Crypto.seal(v) }.getOrNull()
-            if (sealed == null) p.edit().remove("cookie").apply()
-            else p.edit().putString("cookie", sealed).apply()
+            if (!writeCookie(activeAcct, v)) p.edit().remove(key(activeAcct, "cookie")).apply()
         }
 
     var userId: String
-        get() {
-            val raw = p.getString("userId", null) ?: return ""
-            Crypto.open(raw)?.let { return it }
-            // Старые установки: id лежал открытым текстом.
-            if (Cookies.isUserId(raw)) {
-                runCatching { Crypto.seal(raw) }.getOrNull()?.let { p.edit().putString("userId", it).apply() }
-                return raw
-            }
-            return ""
-        }
+        get() = userIdOf(activeAcct)
         set(v) {
             val id = v.trim()
             if (id.isEmpty()) {
-                p.edit().remove("userId").apply()
+                p.edit().remove(key(activeAcct, "userId")).apply()
                 return
             }
-            val sealed = runCatching { Crypto.seal(id) }.getOrNull()
-            if (sealed == null) p.edit().remove("userId").apply()
-            else p.edit().putString("userId", sealed).apply()
+            if (!writeUserId(activeAcct, id)) p.edit().remove(key(activeAcct, "userId")).apply()
         }
+
+    data class Account(val id: String, val userId: String, val active: Boolean)
+
+    fun accounts(): List<Account> {
+        val act = activeAcct
+        return acctIds.mapNotNull { id ->
+            val u = userIdOf(id)
+            if (u.isBlank()) null else Account(id, u, id == act)
+        }
+    }
+
+    /** Добавить аккаунт или обновить cookie существующего; новый становится активным. */
+    fun addAccount(cookie: String, userId: String): String? {
+        val c = cookie.trim()
+        val u = userId.trim()
+        if (c.isEmpty() || !Cookies.isUserId(u)) return null
+        val known = accounts().firstOrNull { it.userId == u }
+        val fresh = known == null
+        val id = known?.id ?: run {
+            val next = (acctIds.mapNotNull { it.toIntOrNull() }.maxOrNull() ?: 0) + 1
+            p.edit().putString("acctIds", (acctIds + "$next").joinToString(",")).apply()
+            "$next"
+        }
+        if (!writeCookie(id, c) || !writeUserId(id, u)) {
+            p.edit().remove(key(id, "cookie")).remove(key(id, "userId")).apply()
+            // Неудачную новую запись не оставляем в списке.
+            if (fresh) p.edit().putString("acctIds", (acctIds - id).joinToString(",")).apply()
+            return null
+        }
+        activeAcct = id
+        sessionState = "none"
+        return id
+    }
+
+    /** Следующий готовый аккаунт для повтора после 401/429. */
+    fun nextAccount(): Boolean {
+        val ids = acctIds
+        val from = ids.indexOf(activeAcct)
+        for (k in 1 until ids.size) {
+            val id = ids[(from + k) % ids.size]
+            if (id == activeAcct) continue
+            if (cookieOf(id).isNotBlank() && userIdOf(id).isNotBlank()) {
+                p.edit().putString("activeAcct", id).apply()
+                sessionState = "none"
+                Log.info("auth", "замер переключён на аккаунт $id")
+                return true
+            }
+        }
+        return false
+    }
+
+    fun switchAccount(id: String) {
+        if (id !in acctIds) return
+        p.edit().putString("activeAcct", id).apply()
+        sessionState = "none"
+    }
+
+    fun removeAccount(id: String) {
+        p.edit().remove(key(id, "cookie")).remove(key(id, "userId")).apply()
+        p.edit().putString("acctIds", (acctIds - id).joinToString(",")).apply()
+        normalizeActive()
+    }
 
     /** Есть ли личный аккаунт Яндекса, пригодный для локальных замеров. */
     val localReady: Boolean get() = cookie.isNotBlank() && userId.isNotBlank()
