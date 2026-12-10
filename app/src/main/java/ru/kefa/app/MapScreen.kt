@@ -1,6 +1,7 @@
 package ru.kefa.app
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -29,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -285,6 +289,7 @@ fun MapScreen(
                 name = s.name,
                 v = v,
                 isOwn = s.id == ownSector,
+                history = remember(v?.rub, tariff, now / 30_000) { History.tail(ctx, tariff) },
                 onClose = { selected = null },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -482,7 +487,29 @@ private fun SectorGrid(
 }
 
 @Composable
-private fun SectorCard(name: String, v: SectorValue?, isOwn: Boolean, onClose: () -> Unit, modifier: Modifier = Modifier) {
+private fun Spark(values: List<Int>) {
+    val max = values.max().coerceAtLeast(1)
+    Canvas(Modifier.fillMaxWidth().height(40.dp).padding(top = 4.dp)) {
+        val step = size.width / (values.size - 1).coerceAtLeast(1)
+        val path = Path()
+        values.forEachIndexed { i, v ->
+            val x = i * step
+            val y = size.height - (v.toFloat() / max) * (size.height - 2f) - 1f
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, Color(0xFF7ED99A), style = Stroke(width = 3f))
+    }
+}
+
+@Composable
+private fun SectorCard(
+    name: String,
+    v: SectorValue?,
+    isOwn: Boolean,
+    history: List<Int>,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Card(
         modifier.fillMaxWidth().padding(12.dp),
         colors = CardDefaults.cardColors(containerColor = Dark.surface),
@@ -509,6 +536,10 @@ private fun SectorCard(name: String, v: SectorValue?, isOwn: Boolean, onClose: (
                 Column(horizontalAlignment = Alignment.End) {
                     Text("${v.note} · ${v.ageSec} с назад", fontSize = 11.sp, color = Color(0xFFB8C0CC))
                 }
+            }
+            if (history.size >= 2) {
+                Text("Динамика за час", fontSize = 11.sp, color = Color(0xFF8A93A0), modifier = Modifier.padding(top = 8.dp))
+                Spark(history)
             }
         }
     }

@@ -54,12 +54,15 @@ class KefaOverlayService : AccessibilityService() {
                 .collect { render() }
         }
         // Во время звонка или обновления система может убрать окно — возвращаем его.
+        // Заодно применяем изменённые размер, прозрачность и цвет без перезапуска.
         scope.launch {
             while (true) {
                 delay(5_000)
-                if (Live.overlay.value && view?.isAttachedToWindow != true) {
-                    view = null
-                    show()
+                if (Live.overlay.value) {
+                    if (view?.isAttachedToWindow == true) render() else {
+                        view = null
+                        show()
+                    }
                 }
             }
         }
@@ -83,6 +86,7 @@ class KefaOverlayService : AccessibilityService() {
             return
         }
         if (view == null) show()
+        (view as? LinearLayout)?.alpha = Store.overlayAlpha / 100f
         val now = System.currentTimeMillis()
         fun fill(tv: TextView?, id: String, label: String) {
             tv ?: return
@@ -91,10 +95,11 @@ class KefaOverlayService : AccessibilityService() {
                 return
             }
             tv.visibility = View.VISIBLE
+            tv.textSize = Store.overlayTextSize
             val r = Live.local.value[id]
             val fresh = r != null && now - r.atMs < 3 * 60_000
             tv.text = "$label · " + (r?.extraRub?.let { "$it ₽" } ?: "—")
-            tv.setTextColor(if (fresh) 0xFF7ED99A.toInt() else 0xFFFFB74D.toInt())
+            tv.setTextColor(if (fresh) Store.overlayColor else 0xFFFFB74D.toInt())
         }
         fill(economValue, "econom", "Эконом")
         fill(comfortValue, "comfort", "Комфорт")
@@ -117,6 +122,7 @@ class KefaOverlayService : AccessibilityService() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(30, 14, 30, 14)
+            alpha = Store.overlayAlpha / 100f
             background = GradientDrawable().apply {
                 cornerRadius = 30f
                 setColor(0xE6171C24.toInt())
@@ -124,9 +130,9 @@ class KefaOverlayService : AccessibilityService() {
             }
         }
         fun tariffView() = TextView(this).apply {
-            textSize = 16f
+            textSize = Store.overlayTextSize
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF7ED99A.toInt())
+            setTextColor(Store.overlayColor)
         }
         economValue = tariffView()
         comfortValue = tariffView()

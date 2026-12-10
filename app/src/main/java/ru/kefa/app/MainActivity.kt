@@ -40,6 +40,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -199,6 +200,8 @@ private fun Root() {
         if (fresh.isNotEmpty()) {
             localReadings = fresh
             Live.local.value = fresh
+            History.add(ctx, fresh)
+            Signal.check(ctx, fresh)
         }
     }
 
@@ -645,6 +648,97 @@ private fun Settings(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Комфорт", fontSize = 14.sp, modifier = Modifier.weight(1f))
             Switch(checked = showComfort, onCheckedChange = { saveTariffs(showEconom, it) })
+        }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Dark.surfaceVariant)
+        Text("Сигнал о высоком кэфе", fontWeight = FontWeight.Bold)
+        var sigOn by remember { mutableStateOf(Store.signalEnabled) }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Включён", fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(checked = sigOn, onCheckedChange = { sigOn = it; Store.signalEnabled = it })
+        }
+        if (sigOn) {
+            var sigRub by remember { mutableStateOf(Store.signalRub) }
+            var sigK by remember { mutableStateOf(Store.signalK) }
+            var sigTariff by remember { mutableStateOf(Store.signalTariff) }
+            var sigSound by remember { mutableStateOf(Store.signalSound) }
+            var sigVibro by remember { mutableStateOf(Store.signalVibrate) }
+            var sigVol by remember { mutableStateOf(Store.signalVolume) }
+            Text("Надбавка от: $sigRub ₽ (0 — выкл.)", fontSize = 12.sp)
+            Slider(
+                value = sigRub.toFloat(),
+                onValueChange = { sigRub = it.toInt() },
+                onValueChangeFinished = { Store.signalRub = sigRub },
+                valueRange = 0f..200f,
+            )
+            Text("Множитель от: ${"%.2f".format(sigK)} (0 — выкл.)", fontSize = 12.sp)
+            Slider(
+                value = sigK,
+                onValueChange = { sigK = it },
+                onValueChangeFinished = { Store.signalK = sigK },
+                valueRange = 0f..5f,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("econom" to "Эконом", "comfort" to "Комфорт").forEach { (id, label) ->
+                    FilterChip(
+                        selected = sigTariff == id,
+                        onClick = { sigTariff = id; Store.signalTariff = id },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Звук", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Switch(checked = sigSound, onCheckedChange = { sigSound = it; Store.signalSound = it })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Вибрация", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Switch(checked = sigVibro, onCheckedChange = { sigVibro = it; Store.signalVibrate = it })
+            }
+            if (sigSound) {
+                Text("Громкость: $sigVol%", fontSize = 12.sp)
+                Slider(
+                    value = sigVol.toFloat(),
+                    onValueChange = { sigVol = it.toInt() },
+                    onValueChangeFinished = { Store.signalVolume = sigVol },
+                    valueRange = 10f..100f,
+                )
+            }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Dark.surfaceVariant)
+        Text("Вид окна", fontWeight = FontWeight.Bold)
+        var ovSize by remember { mutableStateOf(Store.overlayTextSize) }
+        var ovAlpha by remember { mutableStateOf(Store.overlayAlpha) }
+        var ovColor by remember { mutableStateOf(Store.overlayColor) }
+        Text("Размер текста: ${ovSize.toInt()} sp", fontSize = 12.sp)
+        Slider(
+            value = ovSize,
+            onValueChange = { ovSize = it },
+            onValueChangeFinished = { Store.overlayTextSize = ovSize },
+            valueRange = 11f..28f,
+        )
+        Text("Прозрачность: $ovAlpha%", fontSize = 12.sp)
+        Slider(
+            value = ovAlpha.toFloat(),
+            onValueChange = { ovAlpha = it.toInt() },
+            onValueChangeFinished = { Store.overlayAlpha = ovAlpha },
+            valueRange = 30f..100f,
+        )
+        val palette = listOf(
+            0xFF7ED99A.toInt() to "Зелёный",
+            0xFFFFD54A.toInt() to "Жёлтый",
+            0xFFFFFFFF.toInt() to "Белый",
+            0xFF6EC6FF.toInt() to "Голубой",
+        )
+        palette.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { (c, label) ->
+                    FilterChip(
+                        selected = ovColor == c,
+                        onClick = { ovColor = c; Store.overlayColor = c },
+                        label = { Text(label) },
+                    )
+                }
+            }
         }
         Text(
             if (batteryOk) "Батарея: ограничений нет" else "Батарея: система может усыпить приложение",

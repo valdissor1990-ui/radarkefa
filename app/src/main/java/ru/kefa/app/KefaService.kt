@@ -53,8 +53,9 @@ class KefaService : Service() {
             return
         }
         BgLoop.start(this)
-        scope.launch { Live.local.collect { updateNotification() } }
+        scope.launch { Live.local.collect { onLocal() } }
         scope.launch { Live.error.collect { updateNotification() } }
+        KefaWidget.push(this)
         // Статус настройки мог измениться, пока приложение было свёрнуто.
         scope.launch {
             while (true) {
@@ -107,6 +108,24 @@ class KefaService : Service() {
         runCatching {
             getSystemService(NotificationManager::class.java).notify(NOTIF, notification(rub, statusNote()))
         }
+    }
+
+    /** Один общий источник: уведомление, виджет и сигнал о высоком кэфе. */
+    private fun onLocal() {
+        updateNotification()
+        val t = Live.tariff.value
+        val r = Live.local.value[t]
+        val name = when (t) {
+            "econom" -> "Эконом"
+            "comfort" -> "Комфорт"
+            else -> t
+        }
+        Store.widgetLine = r?.extraRub?.let { "$name · $it ₽" } ?: "—"
+        Store.widgetNote = r?.atMs?.takeIf { it > 0 }
+            ?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(it)) }
+            .orEmpty()
+        KefaWidget.push(this)
+        Signal.check(this, Live.local.value)
     }
 
     /** Короткий ответ на вопрос «всё ли включено»: спецвозможности и батарея. */

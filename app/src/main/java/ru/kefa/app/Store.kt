@@ -125,6 +125,60 @@ object Store {
     fun overlayWants(id: String): Boolean =
         overlayTariffs.split(',').any { it.trim() == id }
 
+    /** Размер текста в окне, sp. */
+    var overlayTextSize: Float
+        get() = p.getFloat("overlayTextSize", 16f)
+        set(v) = p.edit().putFloat("overlayTextSize", v.coerceIn(11f, 28f)).apply()
+
+    /** Прозрачность окна, проценты. */
+    var overlayAlpha: Int
+        get() = p.getInt("overlayAlpha", 90)
+        set(v) = p.edit().putInt("overlayAlpha", v.coerceIn(30, 100)).apply()
+
+    /** Цвет свежего показания. */
+    var overlayColor: Int
+        get() = p.getInt("overlayColor", 0xFF7ED99A.toInt())
+        set(v) = p.edit().putInt("overlayColor", v).apply()
+
+    var signalEnabled: Boolean
+        get() = p.getBoolean("signalEnabled", false)
+        set(v) = p.edit().putBoolean("signalEnabled", v).apply()
+
+    /** Порог надбавки в рублях; 0 — не проверять. */
+    var signalRub: Int
+        get() = p.getInt("signalRub", 30)
+        set(v) = p.edit().putInt("signalRub", v.coerceIn(0, 999)).apply()
+
+    /** Порог множителя; 0 — не проверять. */
+    var signalK: Float
+        get() = p.getFloat("signalK", 1.5f)
+        set(v) = p.edit().putFloat("signalK", v.coerceIn(0f, 9f)).apply()
+
+    var signalTariff: String
+        get() = p.getString("signalTariff", "econom") ?: "econom"
+        set(v) = p.edit().putString("signalTariff", v).apply()
+
+    var signalSound: Boolean
+        get() = p.getBoolean("signalSound", true)
+        set(v) = p.edit().putBoolean("signalSound", v).apply()
+
+    var signalVibrate: Boolean
+        get() = p.getBoolean("signalVibrate", true)
+        set(v) = p.edit().putBoolean("signalVibrate", v).apply()
+
+    var signalVolume: Int
+        get() = p.getInt("signalVolume", 80)
+        set(v) = p.edit().putInt("signalVolume", v.coerceIn(1, 100)).apply()
+
+    /** Строка для виджета: последнее показание и время. */
+    var widgetLine: String
+        get() = p.getString("widgetLine", "нет данных") ?: "нет данных"
+        set(v) = p.edit().putString("widgetLine", v).apply()
+
+    var widgetNote: String
+        get() = p.getString("widgetNote", "") ?: ""
+        set(v) = p.edit().putString("widgetNote", v).apply()
+
     var overlayX: Int
         get() = p.getInt("overlayX", 40)
         set(v) = p.edit().putInt("overlayX", v).apply()

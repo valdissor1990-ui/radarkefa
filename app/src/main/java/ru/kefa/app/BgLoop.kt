@@ -65,7 +65,11 @@ object BgLoop {
         val fresh = m.here
             .filter { it.status == ObservationStatus.OK && it.k != null }
             .associate { it.cellId.substringAfterLast(':') to Reading(it.k!!, it.extraRub, it.observedAtMs) }
-        if (fresh.isNotEmpty()) Live.local.value = fresh
+        if (fresh.isNotEmpty()) {
+            Live.local.value = fresh
+            History.add(ctx, fresh)
+            Signal.check(ctx, fresh)
+        }
         Log.info("bg", "замер ok=${fresh.size} rub=${fresh["econom"]?.extraRub}")
     }
 

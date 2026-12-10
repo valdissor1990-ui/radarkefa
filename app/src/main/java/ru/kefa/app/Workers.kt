@@ -1,7 +1,13 @@
 package ru.kefa.app
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 
 class DeviceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
@@ -27,17 +33,51 @@ class DeviceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
 class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         if (Store.quit) return Result.success()
+        val m = runCatching { Api.latest() }.getOrNull() ?: return Result.success()
+        if (!Updater.updateAvailable(m)) return Result.success()
         return runCatching {
-            val m = Api.latest()
-            if (Updater.updateAvailable(m) && m != null) {
-                Updater.download(applicationContext, m)
-                Store.downloadedVersion = m.versionCode
-                Log.info("ota", "v${m.versionCode} ready")
+            // Long-running worker: без foreground MIUI душит загрузку 36 МБ.
+            setForeground(
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ForegroundInfo(NOTIF, progress(0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } else {
+                    ForegroundInfo(NOTIF, progress(0))
+                }
+            )
+            Updater.download(applicationContext, m) { done, total ->
+                val pct = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
+                runCatching {
+                    applicationContext.getSystemService(NotificationManager::class.java)
+                        .notify(NOTIF, progress(pct))
+                }
             }
+            Store.downloadedVersion = m.versionCode
+            Log.info("ota", "v${m.versionCode} ready")
             Result.success()
         }.getOrElse {
             Log.warn("ota", "check failed: ${it.message}")
             Result.success()
         }
+    }
+
+    private fun progress(pct: Int): Notification {
+        val nm = applicationContext.getSystemService(NotificationManager::class.java)
+        runCatching {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Обновление", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        return Notification.Builder(applicationContext, CHANNEL)
+            .setSmallIcon(R.drawable.ic_kefa)
+            .setContentTitle("Кэф · обновление")
+            .setContentText(if (pct > 0) "Скачано $pct%" else "Скачиваем обновление")
+            .setProgress(100, pct, pct == 0)
+            .setOngoing(true)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL = "kefa-ota"
+        private const val NOTIF = 2
     }
 }
