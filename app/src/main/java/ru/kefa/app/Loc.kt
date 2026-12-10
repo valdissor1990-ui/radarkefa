@@ -15,8 +15,16 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
-/** Точка водителя без Google Play Services: последняя известная или разовый запрос. */
+/** Точка водителя без Google Play Services: самый свежий и точный фикс из доступных. */
 object Loc {
+    /** Свежий фикс отдаём сразу, не дожидаясь GPS. Для едущего водителя старый фикс бесполезен. */
+    private const val FRESH_MS = 2 * 60_000L
+    private const val LAST_ACCURACY_M = 100f
+    /** Точность, ради которой не стоит ждать остаток таймаута. */
+    private const val GOOD_ACCURACY_M = 30f
+    /** Крайний случай: точка до двух часов, если живого фикса так и не было. */
+    private const val STALE_MS = 2 * 60 * 60_000L
+
     fun hasPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -29,32 +37,46 @@ object Loc {
             .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
         if (providers.isEmpty()) return null
 
-        val last = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
-            .filter { System.currentTimeMillis() - it.time <= 2 * 60 * 60 * 1000 }
-            .maxByOrNull { it.time }
-        if (last != null) return last.latitude to last.longitude
+        fun lastKnown(): List<Location> = providers.mapNotNull {
+            runCatching { lm.getLastKnownLocation(it) }.getOrNull()
+        }
+
+        // Свежий и точный последний фикс лучше, чем ожидание: обычно это тот же GPS.
+        val fresh = lastKnown()
+            .filter { System.currentTimeMillis() - it.time <= FRESH_MS && it.accuracy <= LAST_ACCURACY_M }
+            .minByOrNull { it.accuracy }
+        if (fresh != null) return fresh.latitude to fresh.longitude
 
         return suspendCancellableCoroutine { cont ->
             val done = AtomicBoolean(false)
-            val listener = object : LocationListener {
+            var best: Location? = null
+            var listener: LocationListener? = null
+
+            fun finish(l: Location?) {
+                if (!done.compareAndSet(false, true)) return
+                listener?.let { runCatching { lm.removeUpdates(it) } }
+                if (cont.isActive) cont.resume(l?.let { it.latitude to it.longitude })
+            }
+
+            listener = object : LocationListener {
                 override fun onLocationChanged(l: Location) {
-                    if (!done.compareAndSet(false, true)) return
-                    lm.removeUpdates(this)
-                    if (cont.isActive) cont.resume(l.latitude to l.longitude)
+                    if (best == null || l.accuracy < best!!.accuracy) best = l
+                    // Ждём лучший фикс, но не тратим таймаут, если он уже достаточно точный.
+                    if (l.accuracy <= GOOD_ACCURACY_M) finish(best)
                 }
                 override fun onProviderEnabled(p: String) {}
                 override fun onProviderDisabled(p: String) {}
                 @Deprecated("deprecated in API 29")
                 override fun onStatusChanged(p: String?, status: Int, extras: Bundle?) {}
             }
-            cont.invokeOnCancellation { lm.removeUpdates(listener) }
-            // Ждём оба провайдера: GPS не берёт фикс в помещении, сеть отвечает быстро.
+
+            cont.invokeOnCancellation { listener?.let { runCatching { lm.removeUpdates(it) } } }
             for (p in providers) runCatching { lm.requestLocationUpdates(p, 0L, 0f, listener, Looper.getMainLooper()) }
             Handler(Looper.getMainLooper()).postDelayed({
-                if (done.compareAndSet(false, true)) {
-                    lm.removeUpdates(listener)
-                    if (cont.isActive) cont.resume(null)
-                }
+                val stale = lastKnown()
+                    .filter { System.currentTimeMillis() - it.time <= STALE_MS }
+                    .maxByOrNull { it.time }
+                finish(best ?: stale)
             }, timeoutMs)
         }
     }

@@ -60,7 +60,6 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.ImageSource
 import ru.kefa.core.Config
 import ru.kefa.core.Sectors
-import java.util.Locale
 
 private const val BASEMAP = "kefa-basemap"
 private const val SRC = "kefa-sectors"
@@ -360,13 +359,11 @@ private fun kefColor(k: Double?): String = when {
 
 private fun label(v: SectorValue?): String {
     if (v == null) return ""
-    val rub = when {
+    return when {
         v.lowRub != null && v.highRub != null && v.lowRub != v.highRub -> "${v.lowRub}–${v.highRub} ₽"
         v.rub != null -> "${v.rub} ₽"
         else -> ""
     }
-    val k = v.kef?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
-    return listOf(rub, k).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 private fun sectorColor(v: SectorValue?): Color = Color(android.graphics.Color.parseColor(kefColor(v?.kef)))
@@ -433,7 +430,6 @@ private fun SectorCard(name: String, v: SectorValue?, isOwn: Boolean, onClose: (
                 Text(rub, fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD54A))
                 Spacer(Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("кэф ${v.kef?.let { String.format(Locale.US, "%.2f", it) } ?: "—"}", fontSize = 13.sp)
                     Text("${v.note} · ${v.ageSec} с назад", fontSize = 11.sp, color = Color(0xFFB8C0CC))
                 }
             }
