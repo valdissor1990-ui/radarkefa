@@ -22,7 +22,9 @@ object Updater {
     /** Уже скачанный ранее APK этой версии. */
     fun cached(context: Context, m: OtaManifest): File? {
         val f = File(File(context.cacheDir, "updates"), "app-${m.versionCode}.apk")
-        return f.takeIf { it.exists() && (m.size <= 0 || it.length() == m.size) }
+        if (!f.exists() || (m.size > 0 && f.length() != m.size)) return null
+        if (m.sha256.isNotBlank() && Security.sha256(f) != m.sha256) return null
+        return f
     }
 
     fun canInstall(context: Context): Boolean =
@@ -38,29 +40,67 @@ object Updater {
     }
 
     /** Скачивает APK в кэш, сверяет SHA-256 (если GitHub его отдал) и подпись. */
-    fun download(context: Context, m: OtaManifest): File {
+    @Synchronized
+    fun download(context: Context, m: OtaManifest, onProgress: ((Long, Long) -> Unit)? = null): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "app-${m.versionCode}.apk")
-        if (m.sha256.isNotBlank() && out.exists() && Security.sha256(out.readBytes()) == m.sha256) return out
+        cached(context, m)?.let { return it }
 
-        val req = Request.Builder().url(m.url).get().build()
+        // Докачка: .part переживает смерть процесса, Range продолжает с места обрыва.
+        val part = File(dir, "app-${m.versionCode}.apk.part")
+        var have = if (part.exists()) part.length() else 0L
+        if (m.size > 0 && have > m.size) { part.delete(); have = 0 }
+
+        val req = Request.Builder().url(m.url).apply {
+            if (have > 0) header("Range", "bytes=$have-")
+        }.get().build()
         try {
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) throw ApiException("download HTTP ${r.code}")
+            if (m.size > 0 && have == m.size) {
+                // Уже докачано ранее, осталось проверить.
+            } else client.newCall(req).execute().use { r ->
+                if (r.code == 416 && m.size > 0 && have == m.size) return@use
+                val resume = r.code == 206 && have > 0
+                if (!r.isSuccessful && r.code != 206) throw ApiException("download HTTP ${r.code}")
                 val body = r.body ?: throw ApiException("empty body")
-                out.outputStream().use { os -> body.byteStream().copyTo(os) }
+                if (!resume) have = 0
+                val total = when {
+                    m.size > 0 -> m.size
+                    else -> have + (body.contentLength().takeIf { it > 0 } ?: -1L)
+                }
+                java.io.FileOutputStream(part, resume).use { os ->
+                    val buf = ByteArray(64 * 1024)
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            os.write(buf, 0, n)
+                            have += n
+                            onProgress?.invoke(have, total)
+                        }
+                    }
+                }
             }
         } catch (e: Exception) {
-            out.delete()
+            // .part не удаляем: следующий запуск продолжит, а не начнёт с нуля.
             throw e
         }
-        val got = Security.sha256(out.readBytes())
-        if (m.sha256.isNotBlank() && got != m.sha256) {
-            out.delete()
-            throw ApiException("sha256 mismatch: $got != ${m.sha256}")
+
+        if (m.size > 0 && part.length() != m.size) {
+            throw ApiException("size mismatch: ${part.length()} != ${m.size}")
         }
-        verifyArchiveSignature(context, out)
-        Log.info("ota", "downloaded v${m.versionCode} ${m.size} bytes")
+        if (m.sha256.isNotBlank()) {
+            val got = Security.sha256(part)
+            if (got != m.sha256) {
+                part.delete()
+                throw ApiException("sha256 mismatch: $got != ${m.sha256}")
+            }
+        }
+        verifyArchiveSignature(context, part)
+        if (!part.renameTo(out)) {
+            part.copyTo(out, overwrite = true)
+            part.delete()
+        }
+        Log.info("ota", "downloaded v${m.versionCode} ${out.length()} bytes")
         return out
     }
 

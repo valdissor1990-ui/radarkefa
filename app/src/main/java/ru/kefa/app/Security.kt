@@ -10,6 +10,19 @@ object Security {
 
     fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
+    fun sha256(file: java.io.File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return hex(md.digest())
+    }
+
     fun certSha256(context: Context): String? = runCatching {
         val pm = context.packageManager
         val info = if (Build.VERSION.SDK_INT >= 28) {

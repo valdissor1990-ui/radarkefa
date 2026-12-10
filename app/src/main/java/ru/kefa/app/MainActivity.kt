@@ -135,6 +135,8 @@ private fun Root() {
     var tariff by remember { mutableStateOf(Store.tariff.ifBlank { "econom" }) }
     var manifest by remember { mutableStateOf<OtaManifest?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
+    var downloading by remember { mutableStateOf(false) }
+    var dlProgress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var sessionMsg by remember { mutableStateOf<String?>(null) }
     var serverUrl by remember { mutableStateOf(Store.baseUrl) }
     var myLoc by remember { mutableStateOf<Pair<Double, Double>?>(null) }
@@ -391,15 +393,22 @@ private fun Root() {
                     val ready = downloaded >= m.versionCode
                     Card(Modifier.fillMaxWidth().padding(top = 8.dp), colors = CardDefaults.cardColors(containerColor = Dark.surfaceVariant)) {
                         Column(Modifier.padding(12.dp)) {
+                            val pct = dlProgress?.let { (done, total) ->
+                                if (total > 0) " ${(done * 100 / total).coerceIn(0, 100)}%" else ""
+                            }.orEmpty()
                             Text(
-                                if (ready) "Обновление ${m.versionName} готово" else "Скачиваем обновление ${m.versionName}",
+                                when {
+                                    ready -> "Обновление ${m.versionName} готово"
+                                    downloading -> "Скачиваем обновление ${m.versionName}$pct"
+                                    else -> "Доступно обновление ${m.versionName}"
+                                },
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFFFD54A),
                             )
                             Text(m.notes.ifBlank { "версия ${m.versionName}" }, fontSize = 12.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    enabled = ready,
+                                    enabled = !downloading,
                                     onClick = {
                                         if (!Updater.canInstall(ctx)) {
                                             Updater.openInstallSettings(ctx)
@@ -408,8 +417,13 @@ private fun Root() {
                                         }
                                         scope.launch {
                                             updateMsg = null
+                                            downloading = true
                                             runCatching {
-                                                withContext(Dispatchers.IO) { Updater.cached(ctx, m) ?: Updater.download(ctx, m) }
+                                                withContext(Dispatchers.IO) {
+                                                    Updater.download(ctx, m) { done, total ->
+                                                        dlProgress = done to total
+                                                    }
+                                                }
                                             }.onSuccess {
                                                 Store.downloadedVersion = m.versionCode
                                                 downloaded = m.versionCode
@@ -418,9 +432,11 @@ private fun Root() {
                                                 updateMsg = "Ошибка: ${it.message}"
                                                 Log.error("ota", "download failed", it)
                                             }
+                                            downloading = false
+                                            dlProgress = null
                                         }
                                     },
-                                ) { Text(if (ready) "Установить" else "Скачиваем…") }
+                                ) { Text(if (ready) "Установить" else if (downloading) "Скачиваем…" else "Скачать") }
                                 TextButton(onClick = { updateDismissed = true; updateMsg = null }) { Text("Позже") }
                             }
                             updateMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D)) }
