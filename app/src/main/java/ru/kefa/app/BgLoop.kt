@@ -26,6 +26,12 @@ object BgLoop {
         job = scope.launch { run(app) }
     }
 
+    @Synchronized
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
     private suspend fun run(ctx: Context) {
         // Даём экрану шанс подняться: при обычном запуске он сам сделает первый замер.
         delay(5_000)

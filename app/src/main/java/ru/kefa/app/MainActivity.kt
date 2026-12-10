@@ -3,9 +3,10 @@ package ru.kefa.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -75,6 +78,11 @@ import ru.kefa.core.Yandex
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Пользователь запустил приложение вручную — снимаем флаг полного закрытия.
+        val wasQuit = Store.quit
+        Store.quit = false
+        BgLoop.start(this)
+        if (wasQuit) App.schedule(this)
         // Фоновый цикл и постоянное уведомление: приложение продолжает жить, когда свёрнуто.
         KefaService.start(this)
         setContent { KefaTheme { Root() } }
@@ -181,7 +189,17 @@ private fun Root() {
         }
     }
 
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun askNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        askNotifications()
         if (granted) {
             KefaService.start(ctx)
             scope.launch { locateAndReport(); refresh() }
@@ -215,6 +233,7 @@ private fun Root() {
         }
         refresh()
         if (Loc.hasPermission(ctx)) {
+            askNotifications()
             locateAndReport()
             refresh()
         } else {
@@ -601,6 +620,34 @@ private fun Settings(
             fontSize = 11.sp,
             color = Color(0xFF6B7480),
         )
+        HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+        Text("Выход", fontWeight = FontWeight.Bold)
+        Text(
+            "Полностью останавливает плавающий кэф, уведомление и фоновые замеры.",
+            fontSize = 11.sp,
+            color = Color(0xFFB8C0CC),
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        var quitConfirm by remember { mutableStateOf(false) }
+        TextButton(onClick = { quitConfirm = true }, modifier = Modifier.padding(top = 4.dp)) {
+            Text("Закрыть приложение полностью", color = Color(0xFFFF6B6B))
+        }
+        if (quitConfirm) {
+            AlertDialog(
+                onDismissRequest = { quitConfirm = false },
+                title = { Text("Закрыть «Кэф»?") },
+                text = { Text("Плавающий кэф и фоновые замеры выключатся. Спецвозможность придётся включить заново.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        quitConfirm = false
+                        Quit.now(ctx)
+                    }) { Text("Закрыть", color = Color(0xFFFF6B6B)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { quitConfirm = false }) { Text("Отмена") }
+                },
+            )
+        }
     }
 }
 
@@ -680,11 +727,6 @@ private fun openAccessibility(ctx: Context) {
         ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
-
-private fun batteryExempt(ctx: Context): Boolean = runCatching {
-    (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
-        .isIgnoringBatteryOptimizations(ctx.packageName)
-}.getOrDefault(false)
 
 /** Системный диалог «не оптимизировать»; если его нет — общий список исключений. */
 private fun requestBatteryExempt(ctx: Context) {

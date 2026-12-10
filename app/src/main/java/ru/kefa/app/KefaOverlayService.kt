@@ -40,6 +40,11 @@ class KefaOverlayService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        if (Store.quit) {
+            runCatching { disableSelf() }
+            return
+        }
+        current = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         Live.overlay.value = Store.overlayEnabled
         scope.launch {
@@ -54,6 +59,7 @@ class KefaOverlayService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        if (current === this) current = null
         scope.cancel()
         hide()
         super.onDestroy()
@@ -168,6 +174,16 @@ class KefaOverlayService : AccessibilityService() {
     }
 
     companion object {
+        @Volatile private var current: KefaOverlayService? = null
+
+        /** Полное закрытие: убрать окно и выключить спецвозможность, иначе система поднимет процесс снова. */
+        fun shutdown() {
+            val s = current ?: return
+            current = null
+            s.hide()
+            runCatching { s.disableSelf() }
+        }
+
         /** Включён ли наш сервис в системных спецвозможностях. */
         fun enabled(ctx: Context): Boolean = runCatching {
             val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager

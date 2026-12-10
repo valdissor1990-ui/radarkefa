@@ -124,6 +124,11 @@ object Store {
         get() = p.getInt("overlayY", 220)
         set(v) = p.edit().putInt("overlayY", v).apply()
 
+    /** Пользователь нажал «Закрыть полностью»: системные компоненты не должны подниматься заново. */
+    var quit: Boolean
+        get() = p.getBoolean("quit", false)
+        set(v) = p.edit().putBoolean("quit", v).apply()
+
     /** dev: живые данные через adb push в files/ — короче, чем вставлять 2 КБ cookie в поле. */
     fun importDevFiles(dir: java.io.File): Boolean {
         val c = runCatching { java.io.File(dir, "cookie.txt").readText().trim() }.getOrNull().orEmpty()

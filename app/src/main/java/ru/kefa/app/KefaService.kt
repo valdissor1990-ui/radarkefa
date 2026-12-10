@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import ru.kefa.app.R
@@ -32,6 +33,12 @@ class KefaService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Кэф в фоне", NotificationManager.IMPORTANCE_LOW)
         )
+        if (Store.quit) {
+            // Сервис подняли после полного закрытия: показываем пустую заглушку и уходим.
+            startForeground(NOTIF, notification(null, "закрыто"))
+            stopSelf()
+            return
+        }
         val n = notification(null, "запускается")
         // Android 14+ запрещает тип location без разрешения; без него сервис не нужен.
         val started = runCatching {
@@ -48,9 +55,23 @@ class KefaService : Service() {
         BgLoop.start(this)
         scope.launch { Live.local.collect { updateNotification() } }
         scope.launch { Live.error.collect { updateNotification() } }
+        // Статус настройки мог измениться, пока приложение было свёрнуто.
+        scope.launch {
+            while (true) {
+                updateNotification()
+                delay(30_000)
+            }
+        }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (Store.quit) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        updateNotification()
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,9 +98,24 @@ class KefaService : Service() {
 
     private fun updateNotification() {
         val rub = Live.local.value[Live.tariff.value]?.extraRub
-        val note = if (Live.error.value == null) "обновляется в фоне" else "сервер недоступен"
         runCatching {
-            getSystemService(NotificationManager::class.java).notify(NOTIF, notification(rub, note))
+            getSystemService(NotificationManager::class.java).notify(NOTIF, notification(rub, statusNote()))
+        }
+    }
+
+    /** Короткий ответ на вопрос «всё ли включено»: спецвозможности и батарея. */
+    private fun statusNote(): String {
+        val wantOverlay = Store.overlayEnabled
+        val overlay = KefaOverlayService.enabled(this)
+        val battery = batteryExempt(this)
+        return when {
+            wantOverlay && !overlay && !battery ->
+                "включите спецвозможности и снимите ограничения батареи"
+            wantOverlay && !overlay -> "включите спецвозможности"
+            !battery -> "снимите ограничения батареи"
+            Live.error.value != null -> "всё включено · сервер недоступен"
+            wantOverlay -> "всё включено · окно и фон работают"
+            else -> "фон работает · окно выключено"
         }
     }
 
@@ -89,7 +125,7 @@ class KefaService : Service() {
 
         /** Повторный вызов безопасен: сервис просто получает onStartCommand ещё раз. */
         fun start(ctx: Context) {
-            if (!Loc.hasPermission(ctx)) return
+            if (Store.quit || !Loc.hasPermission(ctx)) return
             runCatching {
                 ContextCompat.startForegroundService(ctx, Intent(ctx, KefaService::class.java))
             }
