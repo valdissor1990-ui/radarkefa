@@ -262,6 +262,16 @@ private fun Root() {
             .onFailure { Log.warn("ota", it.message ?: "check failed") }
     }
 
+    // После холодного старта система подключает спецвозможность не мгновенно — перечитываем статусы.
+    LaunchedEffect(Unit) {
+        delay(2_500)
+        accessReady = Access.enabled(ctx)
+        batteryOk = batteryExempt(ctx)
+        notifOk = notificationsGranted(ctx)
+        hasLoc = Loc.hasPermission(ctx)
+        localReady = Store.localReady
+    }
+
     LaunchedEffect(Unit) {
         if (badSignature) return@LaunchedEffect
         checkOta()
