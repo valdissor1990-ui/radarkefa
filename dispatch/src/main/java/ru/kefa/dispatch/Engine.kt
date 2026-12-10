@@ -75,7 +75,16 @@ data class Cell(
         .put("lastError", lastError ?: JSONObject.NULL)
 }
 
-data class Device(val id: String, val key: String, val installId: String, val model: String, val seenAt: Long)
+data class Device(
+    val id: String,
+    val key: String,
+    val installId: String,
+    val model: String,
+    val seenAt: Long,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val locAt: Long = 0L,
+)
 
 data class Cmd(val id: String, val type: String, val args: JSONObject?)
 
@@ -361,6 +370,7 @@ object Engine {
             })
             .put("keyState", keyState)
             .put("sectors", sectorsJson())
+            .put("drivers", driversJson())
             .put("zones", arr)
     }
 
@@ -453,6 +463,36 @@ object Engine {
         return true
     }
 
+    /** Точка водителя для общей карты: только 3 знака (~100 м), без трека. */
+    fun touchLocation(deviceId: String, lat: Double, lon: Double) {
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return
+        val d = devices[deviceId] ?: return
+        devices[deviceId] = d.copy(
+            lat = Math.round(lat * 1000.0) / 1000.0,
+            lon = Math.round(lon * 1000.0) / 1000.0,
+            locAt = System.currentTimeMillis(),
+        )
+    }
+
+    /** Водители, чьё приложение подавало признак жизни не дольше [DRIVER_TTL_MS]. */
+    private fun driversJson(): JSONArray {
+        val now = System.currentTimeMillis()
+        val arr = JSONArray()
+        devices.values
+            .filter { it.lat != null && it.lon != null && now - it.locAt <= DRIVER_TTL_MS }
+            .sortedBy { it.id }
+            .forEach { d ->
+                arr.put(
+                    JSONObject()
+                        .put("id", d.id)
+                        .put("lat", d.lat)
+                        .put("lon", d.lon)
+                        .put("at", d.locAt)
+                )
+            }
+        return arr
+    }
+
     fun commandsFor(deviceId: String): Pair<Long, List<Cmd>> {
         val nonce = max(System.currentTimeMillis(), (nonces[deviceId] ?: 0L) + 1)
         nonces[deviceId] = nonce
@@ -467,4 +507,5 @@ object Engine {
     }
 
     private const val REPORT_MIN_INTERVAL_MS = 60_000L
+    private const val DRIVER_TTL_MS = 3 * 60_000L
 }

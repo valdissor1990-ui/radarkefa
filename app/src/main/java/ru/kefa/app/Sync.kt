@@ -2,9 +2,9 @@ package ru.kefa.app
 
 /** Один цикл: регистрация, снимок, команды. Используется и экраном, и фоновой работой. */
 object Sync {
-    suspend fun once(): Snapshot {
+    suspend fun once(lat: Double? = null, lon: Double? = null): Snapshot {
         Api.registerIfNeeded()
-        val snap = Api.snapshot()
+        val snap = Api.snapshot(lat, lon)
         if (Store.crashPending) {
             runCatching {
                 val sent = Api.sendLogs(Log.pendingPayload())

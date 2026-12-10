@@ -151,6 +151,9 @@ class HttpServer(private val port: Int) {
 
             path == "/api/snapshot" -> {
                 if (!Engine.authorized(deviceId, deviceKey)) return respond(out, 401, error("unknown device"))
+                val lat = query["lat"]?.toDoubleOrNull()
+                val lon = query["lon"]?.toDoubleOrNull()
+                if (lat != null && lon != null) Engine.touchLocation(deviceId!!, lat, lon)
                 respond(out, 200, Engine.snapshotJson(false).toString())
             }
 

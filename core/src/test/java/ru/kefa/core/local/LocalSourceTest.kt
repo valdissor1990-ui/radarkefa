@@ -51,10 +51,10 @@ class LocalSourceTest {
     }
 
     @Test
-    fun `в пределах 90 секунд отдаётся кэш без сети`() {
+    fun `в пределах минуты отдаётся кэш без сети`() {
         val s = source()
         s.measure("c", "u", lat, lon)
-        clock += 89_999
+        clock += 59_999
         val m = s.measure("c", "u", lat, lon)
         assertEquals(1, calls)
         assertTrue(m.cached)
@@ -65,7 +65,7 @@ class LocalSourceTest {
     fun `после TTL замер повторяется`() {
         val s = source()
         s.measure("c", "u", lat, lon)
-        clock += 90_000
+        clock += 60_000
         val m = s.measure("c", "u", lat, lon)
         assertEquals(2, calls)
         assertFalse(m.cached)

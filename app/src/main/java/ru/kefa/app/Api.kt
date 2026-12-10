@@ -74,7 +74,11 @@ object Api {
         Log.info("api", "device registered $id")
     }
 
-    fun snapshot(): Snapshot = Parse.snapshot(call("/api/snapshot"))
+    /** Снимок кэфов; заодно сообщает серверу свою точку для общей карты водителей. */
+    fun snapshot(lat: Double? = null, lon: Double? = null): Snapshot {
+        val q = if (lat != null && lon != null) "?lat=${round3(lat)}&lon=${round3(lon)}" else ""
+        return Parse.snapshot(call("/api/snapshot$q"))
+    }
 
     /** Замер в точке водителя + 4 луча по радиусу. Координаты уходят только в запросе. */
     fun nearby(lat: Double, lon: Double, radiusKm: Double = 1.0): Nearby {

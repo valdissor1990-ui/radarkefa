@@ -53,7 +53,7 @@ object Config {
     const val REPORT_TTL_MS = 4 * 60_000L
     const val REPORT_ACCEPT_MS = 10 * 60_000L
     const val DISPATCH_TTL_MS = 5 * 60_000L
-    const val LOCAL_TTL_MS = 90_000L
+    const val LOCAL_TTL_MS = 60_000L
     const val LOCAL_FALLBACK_MS = 4 * 60_000L
     const val SECTORS_PER_PASS = 5
 

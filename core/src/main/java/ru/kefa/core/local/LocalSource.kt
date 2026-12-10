@@ -25,7 +25,7 @@ data class LocalMeasure(
 
 /**
  * Локальный источник кэфа: одна точка водителя.
- * Кэш — по точке (~100 м) и аккаунту, TTL 90 с.
+ * Кэш — по точке (~100 м) и аккаунту, TTL 60 с: замер не чаще раза в минуту.
  * Backoff включают только 429, капча и 5xx; 401/403 дают статус «сессия истекла».
  * Неожиданные RuntimeException пробрасываются: вызывающий обязан ловить их сам.
  *
@@ -35,7 +35,7 @@ class LocalSource(
     private val provider: RatesProvider = RatesProvider(Yandex::routestats),
     private val now: () -> Long = System::currentTimeMillis,
     private val backoff: Backoff = Backoff(),
-    private val ttlMs: Long = 90_000L,
+    private val ttlMs: Long = Config.LOCAL_TTL_MS,
     private val staleMs: Long = 10 * 60_000L,
 ) {
     private var cached: LocalMeasure? = null

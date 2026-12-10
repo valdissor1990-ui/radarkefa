@@ -72,9 +72,13 @@ data class Snapshot(
     val notOfferedCount: Int,
     val cells: List<Cell>,
     val sectors: List<SectorCell> = emptyList(),
+    val drivers: List<DriverPin> = emptyList(),
 ) {
     fun forTariff(t: String): List<Cell> = if (t.isBlank()) cells else cells.filter { it.tariff == t }
 }
+
+/** Другой водитель на общей карте: координаты уже округлены сервером до 3 знаков. */
+data class DriverPin(val id: String, val lat: Double, val lon: Double, val at: Long)
 
 data class OtaManifest(
     val versionCode: Int,
@@ -162,7 +166,19 @@ object Parse {
             notOfferedCount = o.optInt("notOfferedCount"),
             cells = cells,
             sectors = sectors(o),
+            drivers = drivers(o),
         )
+    }
+
+    private fun drivers(root: JSONObject): List<DriverPin> {
+        val arr = root.optJSONArray("drivers") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").ifBlank { return@mapNotNull null }
+            val lat = d(o, "lat") ?: return@mapNotNull null
+            val lon = d(o, "lon") ?: return@mapNotNull null
+            DriverPin(id, lat, lon, l(o, "at") ?: 0L)
+        }
     }
 
     private fun reading(o: JSONObject?): Reading? {

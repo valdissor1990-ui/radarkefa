@@ -136,9 +136,9 @@ private fun Root() {
         error = null
         try {
             withContext(Dispatchers.IO) {
-                val s = Sync.once()
+                val s = Sync.once(myLoc?.first, myLoc?.second)
                 snapshot = s
-                Log.info("ui", "snapshot cells=${s.cells.size} stale=${s.stale}")
+                Log.info("ui", "snapshot cells=${s.cells.size} drivers=${s.drivers.size} stale=${s.stale}")
             }
         } catch (e: Exception) {
             error = e.message
@@ -156,6 +156,7 @@ private fun Root() {
         }
         myLoc = loc
         ownSector = Sectors.of(loc.first, loc.second)?.id
+        Log.info("loc", "fix ${loc.first},${loc.second} sector=$ownSector")
         autoMsg = null
         val m = withContext(Dispatchers.IO) {
             runCatching { LocalHub.measureHere(loc.first, loc.second) }
@@ -189,8 +190,12 @@ private fun Root() {
             runCatching { manifest = Api.latest() }.onFailure { Log.warn("ota", it.message ?: "check failed") }
         }
         refresh()
-        if (Loc.hasPermission(ctx)) locateAndReport()
-        else permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Loc.hasPermission(ctx)) {
+            locateAndReport()
+            refresh()
+        } else {
+            permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
         while (true) {
             delay(45_000)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) refresh()
@@ -200,7 +205,7 @@ private fun Root() {
     LaunchedEffect(Unit) {
         if (badSignature) return@LaunchedEffect
         while (true) {
-            delay(4 * 60_000)
+            delay(Config.LOCAL_TTL_MS)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 locateAndReport()
                 refresh()
@@ -306,6 +311,7 @@ private fun Root() {
                         Store.tariff = t
                     },
                     localReadings = localReadings,
+                    drivers = snapshot?.drivers.orEmpty().filter { it.id != Store.deviceId },
                 )
                 1 -> ServerTab(snapshot, error, loading, onCheck = { scope.launch { refresh() } })
                 else -> Settings(

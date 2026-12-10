@@ -1,6 +1,5 @@
 package ru.kefa.app
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +68,7 @@ private const val OUTLINE = "kefa-outline"
 private const val OWN = "kefa-own"
 private const val LABELS = "kefa-labels"
 private const val ME = "kefa-me"
+private const val DRIVERS = "kefa-drivers"
 private const val EMPTY_STYLE =
     """{"version":8,"glyphs":"asset://map/fonts/{fontstack}/{range}.pbf","sources":{},"layers":[{"id":"bg","type":"background","paint":{"background-color":"#101214"}}]}"""
 
@@ -80,6 +80,7 @@ fun MapScreen(
     myLoc: Pair<Double, Double>?,
     onTariff: (String) -> Unit,
     localReadings: Map<String, Reading> = emptyMap(),
+    drivers: List<DriverPin> = emptyList(),
 ) {
     val ctx = LocalContext.current
     val now = System.currentTimeMillis()
@@ -139,11 +140,15 @@ fun MapScreen(
         mapView.getMapAsync { map ->
             mapRef = map
             map.cameraPosition = CameraPosition.Builder()
-                .target(LatLng(56.9999, 40.9739))
-                .zoom(10.9)
+                .target(LatLng(57.05, 41.35))
+                .zoom(8.3)
                 .build()
             map.uiSettings.isRotateGesturesEnabled = false
             map.uiSettings.isAttributionEnabled = true
+            map.addOnCameraIdleListener {
+                val p = map.cameraPosition
+                Log.info("map", "camera z=${"%.2f".format(p.zoom)} ${p.target?.latitude},${p.target?.longitude}")
+            }
             map.addOnMapClickListener { ll ->
                 selected = Sectors.of(ll.latitude, ll.longitude)?.id
                 true
@@ -151,29 +156,40 @@ fun MapScreen(
         }
     }
 
-    // Карта встроена в APK: стиль и растр локальные, сеть для подложки не нужна.
+    // Карта встроена в APK: область и город — локальные растры, сеть для подложки не нужна.
     LaunchedEffect(mapRef, attempt) {
         val map = mapRef ?: return@LaunchedEffect
         failed = false
-        val bitmap = try {
-            withContext(Dispatchers.IO) {
-                ctx.assets.open("map/ivanovo.webp").use { BitmapFactory.decodeStream(it) }
+        val oblast = withContext(Dispatchers.IO) {
+            OBLAST.mapNotNull { q ->
+                runCatching {
+                    ctx.assets.open("map/${q.asset}.webp").use { BitmapFactory.decodeStream(it) }
+                }.onFailure { Log.warn("map", "basemap ${q.asset}: ${it.message}") }
+                    .getOrNull()?.let { q to it }
             }
-        } catch (e: Exception) {
-            Log.warn("map", "basemap load: ${e.message}")
-            null
         }
-        if (bitmap == null) {
+        val city = withContext(Dispatchers.IO) {
+            runCatching { ctx.assets.open("map/ivanovo.webp").use { BitmapFactory.decodeStream(it) } }
+                .onFailure { Log.warn("map", "basemap city: ${it.message}") }
+                .getOrNull()
+        }
+        if (oblast.isEmpty() && city == null) {
             failed = true
             return@LaunchedEffect
         }
         try {
             map.setStyle(Style.Builder().fromJson(EMPTY_STYLE)) { style ->
-                style.addSource(ImageSource(BASEMAP, BASEMAP_QUAD, bitmap))
-                style.addLayer(RasterLayer(BASEMAP, BASEMAP))
-                installLayers(style, geoJson(values, ownSector, myLoc))
+                oblast.forEach { (q, bmp) ->
+                    style.addSource(ImageSource(q.asset, q.quad, bmp))
+                    style.addLayer(RasterLayer(q.asset, q.asset))
+                }
+                if (city != null) {
+                    style.addSource(ImageSource(BASEMAP, BASEMAP_QUAD, city))
+                    style.addLayer(RasterLayer(BASEMAP, BASEMAP))
+                }
+                installLayers(style, geoJson(values, ownSector, myLoc), driversJson(drivers))
                 styleReady = true
-                Log.info("map", "offline map ready ${bitmap.width}x${bitmap.height}")
+                Log.info("map", "offline map ready oblast=${oblast.size} city=${city != null}")
             }
         } catch (e: Exception) {
             Log.warn("map", "setStyle: ${e.message}")
@@ -196,12 +212,16 @@ fun MapScreen(
         val loc = myLoc ?: return@LaunchedEffect
         if (!styleReady || centered) return@LaunchedEffect
         centered = true
+        Log.info("map", "center ${loc.first},${loc.second}")
         map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loc.first, loc.second), 11.0), 800)
     }
 
-    LaunchedEffect(styleReady, values, ownSector, myLoc) {
+    LaunchedEffect(styleReady, values, ownSector, myLoc, drivers) {
         if (!styleReady) return@LaunchedEffect
-        mapRef?.style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(geoJson(values, ownSector, myLoc))
+        val style = mapRef?.style ?: return@LaunchedEffect
+        style.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(geoJson(values, ownSector, myLoc))
+        style.getSourceAs<GeoJsonSource>(DRIVERS)?.setGeoJson(driversJson(drivers))
+        Log.info("map", "render drivers=${drivers.size} sectors=${values.size} me=${myLoc != null}")
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -272,16 +292,37 @@ fun MapScreen(
     }
 }
 
-// Углы встроенной подложки: северо-запад, северо-восток, юго-восток, юго-запад.
+// Углы встроенной подложки города: северо-запад, северо-восток, юго-восток, юго-запад.
+// Края растра растворены в альфе, чтобы не было видно границы города и области.
 private val BASEMAP_QUAD = LatLngQuad(
-    LatLng(57.112385, 40.825195),
-    LatLng(57.112385, 41.088867),
-    LatLng(56.897004, 41.088867),
-    LatLng(56.897004, 40.825195),
+    LatLng(57.231503, 40.693359),
+    LatLng(57.231503, 41.308594),
+    LatLng(56.800878, 41.308594),
+    LatLng(56.800878, 40.693359),
 )
 
-private fun installLayers(style: Style, json: String) {
+private data class RasterQuad(val asset: String, val quad: LatLngQuad)
+
+private fun quad(north: Double, west: Double, south: Double, east: Double) = LatLngQuad(
+    LatLng(north, west),
+    LatLng(north, east),
+    LatLng(south, east),
+    LatLng(south, west),
+)
+
+// Ивановская область: 2 ряда × 3 колонки тайлов z11, встроены в APK (~85 КБ).
+private val OBLAST = listOf(
+    RasterQuad("oblast_0_0", quad(57.797944, 39.375000, 57.040730, 40.781250)),
+    RasterQuad("oblast_0_1", quad(57.797944, 40.781250, 57.040730, 42.187500)),
+    RasterQuad("oblast_0_2", quad(57.797944, 42.187500, 57.040730, 43.417969)),
+    RasterQuad("oblast_1_0", quad(57.040730, 39.375000, 56.267761, 40.781250)),
+    RasterQuad("oblast_1_1", quad(57.040730, 40.781250, 56.267761, 42.187500)),
+    RasterQuad("oblast_1_2", quad(57.040730, 42.187500, 56.267761, 43.417969)),
+)
+
+private fun installLayers(style: Style, json: String, drivers: String) {
     style.addSource(GeoJsonSource(SRC, json))
+    style.addSource(GeoJsonSource(DRIVERS, drivers))
     style.addLayer(
         FillLayer(FILL, SRC).withProperties(
             PropertyFactory.fillColor(Expression.get("color")),
@@ -313,9 +354,17 @@ private fun installLayers(style: Style, json: String) {
         )
     )
     style.addLayer(
+        CircleLayer(DRIVERS, DRIVERS).withProperties(
+            PropertyFactory.circleRadius(7f),
+            PropertyFactory.circleColor("#FF5252"),
+            PropertyFactory.circleStrokeColor("#101214"),
+            PropertyFactory.circleStrokeWidth(2f),
+        )
+    )
+    style.addLayer(
         CircleLayer(ME, SRC).withProperties(
-            PropertyFactory.circleRadius(6f),
-            PropertyFactory.circleColor("#FFFFFF"),
+            PropertyFactory.circleRadius(7f),
+            PropertyFactory.circleColor("#FFD54A"),
             PropertyFactory.circleStrokeColor("#101214"),
             PropertyFactory.circleStrokeWidth(2f),
         ).withFilter(Expression.eq(Expression.get("id"), Expression.literal("me")))
@@ -354,6 +403,23 @@ private fun geoJson(values: Map<String, SectorValue>, own: String?, loc: Pair<Do
                     "geometry",
                     JSONObject().put("type", "Point")
                         .put("coordinates", JSONArray().put(loc.second).put(loc.first))
+                )
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+}
+
+private fun driversJson(drivers: List<DriverPin>): String {
+    val features = JSONArray()
+    for (d in drivers) {
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put("properties", JSONObject().put("id", d.id))
+                .put(
+                    "geometry",
+                    JSONObject().put("type", "Point")
+                        .put("coordinates", JSONArray().put(d.lon).put(d.lat))
                 )
         )
     }
