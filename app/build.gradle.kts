@@ -14,6 +14,10 @@ val keystoreProps = Properties().apply {
 val kefaBaseUrl = (project.findProperty("KEFA_BASE_URL") as String?) ?: "https://kefa.example.com"
 val expectedCert = (project.findProperty("KEFA_CERT_SHA256") as String?) ?: ""
 val webviewLogin = (project.findProperty("KEFA_WEBVIEW_LOGIN") as String?)?.toBooleanStrictOrNull() ?: false
+val otaOwner = (project.findProperty("OTA_OWNER") as String?) ?: "valdissor1990-ui"
+val otaRepo = (project.findProperty("OTA_REPO") as String?) ?: "radarkefa"
+val buildVersionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 1
+val buildVersionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.0.$buildVersionCode"
 
 android {
     namespace = "ru.kefa.app"
@@ -23,12 +27,16 @@ android {
         applicationId = "ru.kefa.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.0.0"
+        versionCode = buildVersionCode
+        versionName = buildVersionName
 
         buildConfigField("String", "BASE_URL", "\"$kefaBaseUrl\"")
         buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedCert\"")
         buildConfigField("boolean", "WEBVIEW_LOGIN", webviewLogin.toString())
+        buildConfigField("String", "OTA_OWNER", "\"$otaOwner\"")
+        buildConfigField("String", "OTA_REPO", "\"$otaRepo\"")
+        // x86-библиотеки нужны только эмулятору: без них APK вдвое меньше.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         manifestPlaceholders["webviewLoginEnabled"] = webviewLogin.toString()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

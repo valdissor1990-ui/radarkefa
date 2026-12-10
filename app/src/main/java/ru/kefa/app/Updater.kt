@@ -12,14 +12,17 @@ import okhttp3.Request
 import java.io.File
 
 object Updater {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
 
     fun updateAvailable(m: OtaManifest?): Boolean = m != null && m.versionCode > BuildConfig.VERSION_CODE
 
-    /** Уже скачанный и проверенный ранее APK этой версии. */
+    /** Уже скачанный ранее APK этой версии. */
     fun cached(context: Context, m: OtaManifest): File? {
         val f = File(File(context.cacheDir, "updates"), "app-${m.versionCode}.apk")
-        return f.takeIf { it.exists() && it.length() == m.size }
+        return f.takeIf { it.exists() && (m.size <= 0 || it.length() == m.size) }
     }
 
     fun canInstall(context: Context): Boolean =
@@ -34,20 +37,25 @@ object Updater {
         }
     }
 
-    /** Скачивает APK в кэш и проверяет SHA-256 и подпись (та же, что у установленного приложения). */
+    /** Скачивает APK в кэш, сверяет SHA-256 (если GitHub его отдал) и подпись. */
     fun download(context: Context, m: OtaManifest): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "app-${m.versionCode}.apk")
-        if (out.exists() && Security.sha256(out.readBytes()) == m.sha256) return out
+        if (m.sha256.isNotBlank() && out.exists() && Security.sha256(out.readBytes()) == m.sha256) return out
 
         val req = Request.Builder().url(m.url).get().build()
-        client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw ApiException("download HTTP ${r.code}")
-            val body = r.body ?: throw ApiException("empty body")
-            out.outputStream().use { os -> body.byteStream().copyTo(os) }
+        try {
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) throw ApiException("download HTTP ${r.code}")
+                val body = r.body ?: throw ApiException("empty body")
+                out.outputStream().use { os -> body.byteStream().copyTo(os) }
+            }
+        } catch (e: Exception) {
+            out.delete()
+            throw e
         }
         val got = Security.sha256(out.readBytes())
-        if (got != m.sha256) {
+        if (m.sha256.isNotBlank() && got != m.sha256) {
             out.delete()
             throw ApiException("sha256 mismatch: $got != ${m.sha256}")
         }

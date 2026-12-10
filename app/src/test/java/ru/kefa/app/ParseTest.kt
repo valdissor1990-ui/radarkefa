@@ -82,12 +82,24 @@ class ParseTest {
         assertEquals(Source.DISPATCH, s.cells[2].source)
     }
 
-    @Test fun manifestRequiresHashAndCode() {
-        val good = Parse.manifest("""{"versionCode":5,"versionName":"1.0.5","url":"https://x/app.apk","sha256":"${"a".repeat(64)}","size":10,"mandatory":true}""")
-        assertEquals(5, good?.versionCode)
-        assertTrue(good!!.mandatory)
-        assertNull(Parse.manifest("""{"versionCode":0,"url":"https://x","sha256":"abc"}"""))
-        assertNull(Parse.manifest("""{"versionCode":5,"url":"","sha256":"${"a".repeat(64)}"}"""))
+    @Test fun githubReleaseParsed() {
+        val digest = "a".repeat(64)
+        val m = Parse.githubRelease(
+            """{"tag_name":"v48","body":"заметки","assets":[
+               {"name":"notes.txt","browser_download_url":"https://x/notes.txt"},
+               {"name":"radarkefa-48.apk","browser_download_url":"https://x/app.apk","size":10,"digest":"sha256:$digest"}]}"""
+        )
+        assertEquals(48, m?.versionCode)
+        assertEquals("1.0.48", m?.versionName)
+        assertEquals(digest, m?.sha256)
+        assertEquals(10L, m?.size)
+        assertEquals("заметки", m?.notes)
+        val noDigest = Parse.githubRelease(
+            """{"tag_name":"v49","assets":[{"name":"x.apk","browser_download_url":"https://x/app.apk","size":7}]}"""
+        )
+        assertEquals("", noDigest?.sha256)
+        assertNull(Parse.githubRelease("""{"tag_name":"nightly","assets":[]}"""))
+        assertNull(Parse.githubRelease("""{"tag_name":"v50","assets":[{"name":"notes.txt","browser_download_url":"https://x/n.txt"}]}"""))
     }
 
     @Test fun nullsStayNull() {

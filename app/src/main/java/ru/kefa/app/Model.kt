@@ -208,20 +208,31 @@ object Parse {
         }
     }
 
-    fun manifest(raw: String): OtaManifest? = runCatching {
+    fun githubRelease(raw: String): OtaManifest? = runCatching {
         val o = JSONObject(raw)
-        val code = o.optInt("versionCode")
-        val url = o.optString("url")
-        val sha = o.optString("sha256")
-        if (code <= 0 || url.isBlank() || sha.length != 64) return null
+        val code = Regex("""(\d+)$""").find(o.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull()
+        if (code == null || code <= 0) return null
+        val assets = o.optJSONArray("assets") ?: return null
+        var url: String? = null
+        var sha = ""
+        var size = 0L
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            if (!a.optString("name").endsWith(".apk", ignoreCase = true)) continue
+            url = a.optString("browser_download_url").ifBlank { null } ?: continue
+            size = a.optLong("size")
+            sha = a.optString("digest").removePrefix("sha256:").lowercase()
+            break
+        }
+        if (url.isNullOrBlank()) return null
         OtaManifest(
             versionCode = code,
-            versionName = o.optString("versionName"),
+            versionName = "1.0.$code",
             url = url,
-            sha256 = sha.lowercase(),
-            size = o.optLong("size"),
-            notes = o.optString("notes"),
-            mandatory = o.optBoolean("mandatory", false),
+            sha256 = if (sha.length == 64) sha else "",
+            size = size,
+            notes = o.optString("body"),
+            mandatory = false,
         )
     }.getOrNull()
 

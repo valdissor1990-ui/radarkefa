@@ -86,7 +86,20 @@ object Api {
         return Parse.nearby(raw) ?: throw ApiException("bad nearby response")
     }
 
-    fun latest(): OtaManifest? = Parse.manifest(call("/api/app/latest?versionCode=${BuildConfig.VERSION_CODE}", auth = false))
+    /** Последний релиз на GitHub: тег vNN и APK в ассетах. */
+    fun latest(): OtaManifest? {
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/${BuildConfig.OTA_OWNER}/${BuildConfig.OTA_REPO}/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "radarkefa")
+            .get()
+            .build()
+        client.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw ApiException("github ${r.code}", r.code)
+            return Parse.githubRelease(text)
+        }
+    }
 
     /** Возвращает только новые команды: nonce должен расти, иначе ответ считается повтором. */
     fun commands(retry: Boolean = true): List<Command> {
