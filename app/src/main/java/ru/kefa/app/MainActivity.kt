@@ -1,8 +1,12 @@
 package ru.kefa.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +37,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -70,6 +75,8 @@ import ru.kefa.core.Yandex
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Фоновый цикл и постоянное уведомление: приложение продолжает жить, когда свёрнуто.
+        KefaService.start(this)
         setContent { KefaTheme { Root() } }
     }
 }
@@ -155,6 +162,7 @@ private fun Root() {
             return
         }
         myLoc = loc
+        Live.location.value = loc
         ownSector = Sectors.of(loc.first, loc.second)?.id
         Log.info("loc", "fix ${loc.first},${loc.second} sector=$ownSector")
         autoMsg = null
@@ -167,21 +175,37 @@ private fun Root() {
         val fresh = m?.here.orEmpty()
             .filter { it.status == ru.kefa.core.model.ObservationStatus.OK && it.k != null }
             .associate { it.cellId.substringAfterLast(':') to Reading(it.k!!, it.extraRub, it.observedAtMs) }
-        if (fresh.isNotEmpty()) localReadings = fresh
+        if (fresh.isNotEmpty()) {
+            localReadings = fresh
+            Live.local.value = fresh
+        }
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) scope.launch { locateAndReport(); refresh() }
-        else autoMsg = "Без геолокации карта покажет только данные сервера"
+        if (granted) {
+            KefaService.start(ctx)
+            scope.launch { locateAndReport(); refresh() }
+        } else autoMsg = "Без геолокации карта покажет только данные сервера"
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) scope.launch { refresh(); locateAndReport() }
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    Live.appVisible.value = true
+                    scope.launch { refresh(); locateAndReport() }
+                }
+                Lifecycle.Event.ON_STOP -> Live.appVisible.value = false
+                else -> Unit
+            }
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
+        Live.appVisible.value = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            Live.appVisible.value = false
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -309,6 +333,7 @@ private fun Root() {
                     onTariff = { t ->
                         tariff = t
                         Store.tariff = t
+                        Live.tariff.value = t
                     },
                     localReadings = localReadings,
                     drivers = snapshot?.drivers.orEmpty().filter { it.id != Store.deviceId },
@@ -416,6 +441,70 @@ private fun Settings(
             fontSize = 11.sp,
             color = Color(0xFFB8C0CC),
             modifier = Modifier.padding(top = 2.dp),
+        )
+        HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
+        Text("Фон и окно", fontWeight = FontWeight.Bold)
+        var overlayOn by remember { mutableStateOf(Store.overlayEnabled) }
+        var overlayReady by remember { mutableStateOf(KefaOverlayService.enabled(ctx)) }
+        var batteryOk by remember { mutableStateOf(batteryExempt(ctx)) }
+        val settingsLifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(settingsLifecycle) {
+            val obs = LifecycleEventObserver { _, e ->
+                if (e == Lifecycle.Event.ON_RESUME) {
+                    overlayReady = KefaOverlayService.enabled(ctx)
+                    batteryOk = batteryExempt(ctx)
+                }
+            }
+            settingsLifecycle.addObserver(obs)
+            onDispose { settingsLifecycle.removeObserver(obs) }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Плавающий кэф", fontSize = 14.sp)
+                Text(
+                    when {
+                        !overlayOn -> "выключен"
+                        overlayReady -> "работает поверх приложений"
+                        else -> "включите в спецвозможностях"
+                    },
+                    fontSize = 11.sp,
+                    color = if (overlayOn && overlayReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
+                )
+            }
+            Switch(
+                checked = overlayOn,
+                onCheckedChange = { on ->
+                    overlayOn = on
+                    Store.overlayEnabled = on
+                    Live.overlay.value = on
+                    if (on && !overlayReady) openAccessibility(ctx)
+                },
+            )
+        }
+        if (overlayOn && !overlayReady) {
+            Button(onClick = { openAccessibility(ctx) }, modifier = Modifier.padding(top = 6.dp)) {
+                Text("Открыть спецвозможности")
+            }
+        }
+        Text(
+            if (batteryOk) "Батарея: ограничений нет" else "Батарея: система может усыпить приложение",
+            fontSize = 12.sp,
+            color = if (batteryOk) Color(0xFF7ED99A) else Color(0xFFFFB74D),
+            modifier = Modifier.padding(top = 12.dp),
+        )
+        if (!batteryOk) {
+            Button(onClick = { requestBatteryExempt(ctx) }, modifier = Modifier.padding(top = 6.dp)) {
+                Text("Разрешить работу в фоне")
+            }
+        }
+        Text(
+            "На Xiaomi включите автозапуск: Настройки → Приложения → Кэф.",
+            fontSize = 11.sp,
+            color = Color(0xFFB8C0CC),
+            modifier = Modifier.padding(top = 4.dp),
         )
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
         Text("Приложение", fontWeight = FontWeight.Bold)
@@ -584,4 +673,31 @@ private fun sessionColor(): Color = when (Store.sessionState) {
     "auth" -> Color(0xFFFF6B6B)
     "limit", "error" -> Color(0xFFFFB74D)
     else -> Color(0xFF8A93A0)
+}
+
+private fun openAccessibility(ctx: Context) {
+    runCatching {
+        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+private fun batteryExempt(ctx: Context): Boolean = runCatching {
+    (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .isIgnoringBatteryOptimizations(ctx.packageName)
+}.getOrDefault(false)
+
+/** Системный диалог «не оптимизировать»; если его нет — общий список исключений. */
+private fun requestBatteryExempt(ctx: Context) {
+    val direct = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${ctx.packageName}"),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { ctx.startActivity(direct) }.onFailure {
+        runCatching {
+            ctx.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
 }

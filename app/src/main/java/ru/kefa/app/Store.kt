@@ -111,6 +111,19 @@ object Store {
         get() = p.getLong("sessionAt", 0L)
         set(v) = p.edit().putLong("sessionAt", v).apply()
 
+    /** Плавающее окно кэфа через спецвозможности. Переживает перезапуск приложения. */
+    var overlayEnabled: Boolean
+        get() = p.getBoolean("overlayEnabled", false)
+        set(v) = p.edit().putBoolean("overlayEnabled", v).apply()
+
+    var overlayX: Int
+        get() = p.getInt("overlayX", 40)
+        set(v) = p.edit().putInt("overlayX", v).apply()
+
+    var overlayY: Int
+        get() = p.getInt("overlayY", 220)
+        set(v) = p.edit().putInt("overlayY", v).apply()
+
     /** dev: живые данные через adb push в files/ — короче, чем вставлять 2 КБ cookie в поле. */
     fun importDevFiles(dir: java.io.File): Boolean {
         val c = runCatching { java.io.File(dir, "cookie.txt").readText().trim() }.getOrNull().orEmpty()

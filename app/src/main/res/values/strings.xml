@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Кэф</string>
+    <string name="overlay_label">Кэф поверх экрана</string>
+    <string name="overlay_desc">Показывает текущий кэф маленьким окном поверх других приложений, включая Яндекс Про. Окно можно перетаскивать, нажатие открывает приложение.</string>
 </resources>

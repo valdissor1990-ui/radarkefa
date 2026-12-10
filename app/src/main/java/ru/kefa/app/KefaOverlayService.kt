@@ -1,0 +1,179 @@
+package ru.kefa.app
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import ru.kefa.core.Sectors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Плавающий кэф через спецвозможности: TYPE_ACCESSIBILITY_OVERLAY виден поверх
+ * любых приложений, включая таксометр, а обычные окна он перекрывает.
+ */
+class KefaOverlayService : AccessibilityService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var wm: WindowManager? = null
+    private var view: View? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var value: TextView? = null
+    private var note: TextView? = null
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        Live.overlay.value = Store.overlayEnabled
+        scope.launch {
+            combine(Live.overlay, Live.local, Live.location, Live.tariff) { _, _, _, _ -> }
+                .collect { render() }
+        }
+        KefaService.start(this)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+
+    override fun onInterrupt() = Unit
+
+    override fun onDestroy() {
+        scope.cancel()
+        hide()
+        super.onDestroy()
+    }
+
+    private fun render() {
+        if (!Live.overlay.value) {
+            hide()
+            return
+        }
+        if (view == null) show()
+        val r = Live.local.value[Live.tariff.value]
+        val fresh = r != null && System.currentTimeMillis() - r.atMs < 3 * 60_000
+        value?.text = r?.extraRub?.let { "$it ₽" } ?: "—"
+        value?.setTextColor(if (fresh) 0xFF7ED99A.toInt() else 0xFFFFB74D.toInt())
+        val time = r?.atMs?.takeIf { it > 0 }?.let {
+            SimpleDateFormat("HH:mm", Locale.US).format(Date(it))
+        }
+        val sector = Live.location.value?.let { Sectors.of(it.first, it.second)?.id }
+        note?.text = listOfNotNull(sector, time).joinToString(" · ").ifBlank { "нет замера" }
+    }
+
+    private fun show() {
+        val w = wm ?: return
+        if (view != null) return
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(30, 14, 30, 14)
+            background = GradientDrawable().apply {
+                cornerRadius = 30f
+                setColor(0xE6171C24.toInt())
+                setStroke(3, 0xFF2A3340.toInt())
+            }
+        }
+        value = TextView(this).apply {
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFF7ED99A.toInt())
+        }
+        note = TextView(this).apply {
+            textSize = 10f
+            setTextColor(0xFFB8C0CC.toInt())
+        }
+        card.addView(value)
+        card.addView(note)
+        card.setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            }
+        }
+
+        var dx = 0f
+        var dy = 0f
+        var moved = false
+        card.setOnTouchListener { v, e ->
+            val p = params ?: return@setOnTouchListener false
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dx = e.rawX - p.x
+                    dy = e.rawY - p.y
+                    moved = false
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    p.x = (e.rawX - dx).toInt()
+                    p.y = (e.rawY - dy).toInt()
+                    moved = true
+                    runCatching { w.updateViewLayout(v, p) }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    Store.overlayX = p.x
+                    Store.overlayY = p.y
+                    if (moved) {
+                        moved = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+
+        params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = Store.overlayX
+            y = Store.overlayY
+        }
+        runCatching { w.addView(card, params) }
+            .onSuccess {
+                view = card
+                render()
+            }
+            .onFailure { Log.warn("overlay", "add: ${it.message}") }
+    }
+
+    private fun hide() {
+        val v = view ?: return
+        view = null
+        runCatching { wm?.removeView(v) }
+    }
+
+    companion object {
+        /** Включён ли наш сервис в системных спецвозможностях. */
+        fun enabled(ctx: Context): Boolean = runCatching {
+            val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+            am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                it.resolveInfo.serviceInfo.name == KefaOverlayService::class.java.name
+            }
+        }.getOrDefault(false)
+    }
+}
