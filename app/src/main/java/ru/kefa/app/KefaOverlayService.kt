@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import ru.kefa.core.Sectors
@@ -35,7 +36,8 @@ class KefaOverlayService : AccessibilityService() {
     private var wm: WindowManager? = null
     private var view: View? = null
     private var params: WindowManager.LayoutParams? = null
-    private var value: TextView? = null
+    private var economValue: TextView? = null
+    private var comfortValue: TextView? = null
     private var note: TextView? = null
 
     override fun onServiceConnected() {
@@ -48,8 +50,18 @@ class KefaOverlayService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         Live.overlay.value = Store.overlayEnabled
         scope.launch {
-            combine(Live.overlay, Live.local, Live.location, Live.tariff) { _, _, _, _ -> }
+            combine(Live.overlay, Live.local, Live.location, Live.overlayTariffs) { _, _, _, _ -> }
                 .collect { render() }
+        }
+        // Во время звонка или обновления система может убрать окно — возвращаем его.
+        scope.launch {
+            while (true) {
+                delay(5_000)
+                if (Live.overlay.value && view?.isAttachedToWindow != true) {
+                    view = null
+                    show()
+                }
+            }
         }
         KefaService.start(this)
     }
@@ -71,15 +83,32 @@ class KefaOverlayService : AccessibilityService() {
             return
         }
         if (view == null) show()
-        val r = Live.local.value[Live.tariff.value]
-        val fresh = r != null && System.currentTimeMillis() - r.atMs < 3 * 60_000
-        value?.text = r?.extraRub?.let { "$it ₽" } ?: "—"
-        value?.setTextColor(if (fresh) 0xFF7ED99A.toInt() else 0xFFFFB74D.toInt())
-        val time = r?.atMs?.takeIf { it > 0 }?.let {
+        val now = System.currentTimeMillis()
+        fun fill(tv: TextView?, id: String, label: String) {
+            tv ?: return
+            if (!Store.overlayWants(id)) {
+                tv.visibility = View.GONE
+                return
+            }
+            tv.visibility = View.VISIBLE
+            val r = Live.local.value[id]
+            val fresh = r != null && now - r.atMs < 3 * 60_000
+            tv.text = "$label · " + (r?.extraRub?.let { "$it ₽" } ?: "—")
+            tv.setTextColor(if (fresh) 0xFF7ED99A.toInt() else 0xFFFFB74D.toInt())
+        }
+        fill(economValue, "econom", "Эконом")
+        fill(comfortValue, "comfort", "Комфорт")
+        val shown = listOf("econom", "comfort")
+            .filter { Store.overlayWants(it) }
+            .mapNotNull { Live.local.value[it] }
+        val time = shown.maxOfOrNull { it.atMs }?.takeIf { it > 0 }?.let {
             SimpleDateFormat("HH:mm", Locale.US).format(Date(it))
         }
         val sector = Live.location.value?.let { Sectors.of(it.first, it.second)?.id }
-        note?.text = listOfNotNull(sector, time).joinToString(" · ").ifBlank { "нет замера" }
+        note?.text = when {
+            !Store.localReady -> "нет входа в Яндекс"
+            else -> listOfNotNull(sector, time).joinToString(" · ").ifBlank { "нет замера" }
+        }
     }
 
     private fun show() {
@@ -94,16 +123,19 @@ class KefaOverlayService : AccessibilityService() {
                 setStroke(3, 0xFF2A3340.toInt())
             }
         }
-        value = TextView(this).apply {
-            textSize = 18f
+        fun tariffView() = TextView(this).apply {
+            textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFF7ED99A.toInt())
         }
+        economValue = tariffView()
+        comfortValue = tariffView()
         note = TextView(this).apply {
             textSize = 10f
             setTextColor(0xFFB8C0CC.toInt())
         }
-        card.addView(value)
+        card.addView(economValue)
+        card.addView(comfortValue)
         card.addView(note)
         card.setOnClickListener {
             runCatching {

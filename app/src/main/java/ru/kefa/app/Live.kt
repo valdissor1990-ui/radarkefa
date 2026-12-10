@@ -13,4 +13,5 @@ object Live {
     val error = MutableStateFlow<String?>(null)
     val tariff = MutableStateFlow("econom")
     val overlay = MutableStateFlow(false)
+    val overlayTariffs = MutableStateFlow("econom,comfort")
 }

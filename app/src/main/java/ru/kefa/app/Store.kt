@@ -117,6 +117,14 @@ object Store {
         get() = p.getBoolean("overlayEnabled", true)
         set(v) = p.edit().putBoolean("overlayEnabled", v).apply()
 
+    /** Какие тарифы показывать в окне: "econom", "comfort" или оба через запятую. */
+    var overlayTariffs: String
+        get() = p.getString("overlayTariffs", "econom,comfort") ?: "econom,comfort"
+        set(v) = p.edit().putString("overlayTariffs", v).apply()
+
+    fun overlayWants(id: String): Boolean =
+        overlayTariffs.split(',').any { it.trim() == id }
+
     var overlayX: Int
         get() = p.getInt("overlayX", 40)
         set(v) = p.edit().putInt("overlayX", v).apply()

@@ -35,6 +35,7 @@ object BgLoop {
     private suspend fun run(ctx: Context) {
         // Даём экрану шанс подняться: при обычном запуске он сам сделает первый замер.
         delay(5_000)
+        if (!Store.localReady) Log.warn("bg", "нет входа в Яндекс: замеры не идут")
         var lastMeasure = 0L
         var lastSync = 0L
         while (currentCoroutineContext().isActive) {
@@ -55,6 +56,7 @@ object BgLoop {
     }
 
     private suspend fun measureOnce(ctx: Context) {
+        if (!Store.localReady) return
         val loc = Loc.current(ctx) ?: return
         Live.location.value = loc
         val m = runCatching { LocalHub.measureHere(loc.first, loc.second) }

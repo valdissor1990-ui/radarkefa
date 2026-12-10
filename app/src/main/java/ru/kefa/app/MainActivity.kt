@@ -145,6 +145,7 @@ private fun Root() {
     var batteryOk by remember { mutableStateOf(batteryExempt(ctx)) }
     var notifOk by remember { mutableStateOf(notificationsGranted(ctx)) }
     var hasLoc by remember { mutableStateOf(Loc.hasPermission(ctx)) }
+    var localReady by remember { mutableStateOf(Store.localReady) }
     var downloaded by remember { mutableStateOf(Store.downloadedVersion) }
     var updateDismissed by remember { mutableStateOf(false) }
     val badSignature = Security.signatureMatches(ctx) == false
@@ -211,6 +212,12 @@ private fun Root() {
         }
     }
 
+    val loginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        sessionMsg = res.data?.getStringExtra(LoginActivity.EXTRA_MESSAGE)
+        localReady = Store.localReady
+        if (localReady) scope.launch { locateAndReport(); refresh() }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasLoc = granted
         askNotifications()
@@ -230,6 +237,7 @@ private fun Root() {
                     batteryOk = batteryExempt(ctx)
                     notifOk = notificationsGranted(ctx)
                     hasLoc = Loc.hasPermission(ctx)
+                    localReady = Store.localReady
                     downloaded = Store.downloadedVersion
                     scope.launch { refresh(); locateAndReport() }
                 }
@@ -340,6 +348,11 @@ private fun Root() {
                         permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                     }
                     !notifOk -> "Разрешите уведомления" to { askNotifications() }
+                    !localReady -> "Войдите в Яндекс — без входа замеры не идут" to {
+                        if (BuildConfig.WEBVIEW_LOGIN) {
+                            loginLauncher.launch(Intent(ctx, LoginActivity::class.java))
+                        } else tab = 2
+                    }
                     Store.overlayEnabled && !accessReady ->
                         (if (Access.canWrite(ctx)) "Спецвозможность выключена — нажмите, чтобы включить"
                         else "Включите спецвозможность") to {
@@ -519,7 +532,7 @@ private fun Settings(
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
         Text("Яндекс", fontWeight = FontWeight.Bold)
         Text(
-            if (Store.localReady) "Вошёл: ${maskUser(Store.userId)}" else "Не вошёл",
+            if (Store.localReady) "Вошёл: ${maskUser(Store.userId)}" else "Не вошёл — замеры не идут",
             fontSize = 13.sp,
             color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
             modifier = Modifier.padding(top = 4.dp),
@@ -539,6 +552,18 @@ private fun Settings(
         var overlayOn by remember { mutableStateOf(Store.overlayEnabled) }
         var overlayReady by remember { mutableStateOf(KefaOverlayService.enabled(ctx)) }
         var batteryOk by remember { mutableStateOf(batteryExempt(ctx)) }
+        var showEconom by remember { mutableStateOf(Store.overlayWants("econom")) }
+        var showComfort by remember { mutableStateOf(Store.overlayWants("comfort")) }
+        fun saveTariffs(econom: Boolean, comfort: Boolean) {
+            if (!econom && !comfort) return
+            showEconom = econom
+            showComfort = comfort
+            Store.overlayTariffs = listOfNotNull(
+                "econom".takeIf { econom },
+                "comfort".takeIf { comfort },
+            ).joinToString(",")
+            Live.overlayTariffs.value = Store.overlayTariffs
+        }
         val settingsLifecycle = LocalLifecycleOwner.current.lifecycle
         DisposableEffect(settingsLifecycle) {
             val obs = LifecycleEventObserver { _, e ->
@@ -585,6 +610,15 @@ private fun Settings(
             Button(onClick = { activateOverlay() }, modifier = Modifier.padding(top = 6.dp)) {
                 Text("Открыть спецвозможности")
             }
+        }
+        Text("Тарифы в окне", fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Эконом", fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(checked = showEconom, onCheckedChange = { saveTariffs(it, showComfort) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Комфорт", fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(checked = showComfort, onCheckedChange = { saveTariffs(showEconom, it) })
         }
         Text(
             if (batteryOk) "Батарея: ограничений нет" else "Батарея: система может усыпить приложение",

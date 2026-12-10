@@ -19,6 +19,7 @@ class App : Application() {
         Log.init(this)
         Live.tariff.value = Store.tariff.ifBlank { "econom" }
         Live.overlay.value = Store.overlayEnabled
+        Live.overlayTariffs.value = Store.overlayTariffs
         MapLibre.getInstance(this)
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             Log.crash(e)
