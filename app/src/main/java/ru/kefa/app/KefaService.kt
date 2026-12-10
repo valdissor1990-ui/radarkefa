@@ -75,6 +75,12 @@ class KefaService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Свайп приложения из недавних закрывает всё: окно, сервис и процесс. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!Store.quit) Quit.now(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()

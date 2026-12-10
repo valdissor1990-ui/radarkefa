@@ -16,6 +16,12 @@ object Updater {
 
     fun updateAvailable(m: OtaManifest?): Boolean = m != null && m.versionCode > BuildConfig.VERSION_CODE
 
+    /** Уже скачанный и проверенный ранее APK этой версии. */
+    fun cached(context: Context, m: OtaManifest): File? {
+        val f = File(File(context.cacheDir, "updates"), "app-${m.versionCode}.apk")
+        return f.takeIf { it.exists() && it.length() == m.size }
+    }
+
     fun canInstall(context: Context): Boolean =
         Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 

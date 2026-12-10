@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,6 +85,8 @@ class MainActivity : ComponentActivity() {
         Store.quit = false
         BgLoop.start(this)
         if (wasQuit) App.schedule(this)
+        // Если право WRITE_SECURE_SETTINGS выдано через ADB, включаем спецвозможность сами.
+        if (Store.overlayEnabled && !Access.enabled(this)) Access.enable(this)
         // Фоновый цикл и постоянное уведомление: приложение продолжает жить, когда свёрнуто.
         KefaService.start(this)
         setContent { KefaTheme { Root() } }
@@ -137,6 +141,12 @@ private fun Root() {
     var ownSector by remember { mutableStateOf<String?>(null) }
     var localReadings by remember { mutableStateOf<Map<String, Reading>>(emptyMap()) }
     var autoMsg by remember { mutableStateOf<String?>(null) }
+    var accessReady by remember { mutableStateOf(Access.enabled(ctx)) }
+    var batteryOk by remember { mutableStateOf(batteryExempt(ctx)) }
+    var notifOk by remember { mutableStateOf(notificationsGranted(ctx)) }
+    var hasLoc by remember { mutableStateOf(Loc.hasPermission(ctx)) }
+    var downloaded by remember { mutableStateOf(Store.downloadedVersion) }
+    var updateDismissed by remember { mutableStateOf(false) }
     val badSignature = Security.signatureMatches(ctx) == false
 
     LaunchedEffect(Unit) {
@@ -189,7 +199,10 @@ private fun Root() {
         }
     }
 
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifOk = it
+        if (it) KefaService.start(ctx)
+    }
     fun askNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -199,6 +212,7 @@ private fun Root() {
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasLoc = granted
         askNotifications()
         if (granted) {
             KefaService.start(ctx)
@@ -212,6 +226,11 @@ private fun Root() {
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     Live.appVisible.value = true
+                    accessReady = Access.enabled(ctx)
+                    batteryOk = batteryExempt(ctx)
+                    notifOk = notificationsGranted(ctx)
+                    hasLoc = Loc.hasPermission(ctx)
+                    downloaded = Store.downloadedVersion
                     scope.launch { refresh(); locateAndReport() }
                 }
                 Lifecycle.Event.ON_STOP -> Live.appVisible.value = false
@@ -226,11 +245,18 @@ private fun Root() {
         }
     }
 
+    suspend fun checkOta() {
+        runCatching { withContext(Dispatchers.IO) { Api.latest() } }
+            .onSuccess { m ->
+                manifest = m
+                if (Updater.updateAvailable(m)) App.downloadUpdate(ctx)
+            }
+            .onFailure { Log.warn("ota", it.message ?: "check failed") }
+    }
+
     LaunchedEffect(Unit) {
         if (badSignature) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            runCatching { manifest = Api.latest() }.onFailure { Log.warn("ota", it.message ?: "check failed") }
-        }
+        checkOta()
         refresh()
         if (Loc.hasPermission(ctx)) {
             askNotifications()
@@ -241,7 +267,16 @@ private fun Root() {
         }
         while (true) {
             delay(45_000)
+            downloaded = Store.downloadedVersion
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) refresh()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (badSignature) return@LaunchedEffect
+        while (true) {
+            delay(30 * 60_000)
+            checkOta()
         }
     }
 
@@ -300,33 +335,70 @@ private fun Root() {
                     Text("сервер недоступен — показан личный замер", color = Color(0xFFFFB74D), fontSize = 12.sp)
                 }
                 autoMsg?.let { Text(it, color = Color(0xFFFFB74D), fontSize = 12.sp) }
-                if (Updater.updateAvailable(manifest)) {
+                val setup = when {
+                    !hasLoc -> "Включите геолокацию" to {
+                        permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    }
+                    !notifOk -> "Разрешите уведомления" to { askNotifications() }
+                    Store.overlayEnabled && !accessReady ->
+                        (if (Access.canWrite(ctx)) "Спецвозможность выключена — нажмите, чтобы включить"
+                        else "Включите спецвозможность") to {
+                            if (Access.canWrite(ctx) && Access.enable(ctx)) {
+                                scope.launch { delay(1500); accessReady = Access.enabled(ctx) }
+                            } else Access.open(ctx)
+                        }
+                    !batteryOk -> "Снимите ограничения батареи" to { requestBatteryExempt(ctx) }
+                    else -> null
+                }
+                if (setup != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).clickable { setup.second() },
+                        color = Color(0xFF3A1414),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            "⚠ ${setup.first}",
+                            color = Color(0xFFFF6B6B),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+                manifest?.takeIf { Updater.updateAvailable(it) && !updateDismissed }?.let { m ->
+                    val ready = downloaded >= m.versionCode
                     Card(Modifier.fillMaxWidth().padding(top = 8.dp), colors = CardDefaults.cardColors(containerColor = Dark.surfaceVariant)) {
                         Column(Modifier.padding(12.dp)) {
-                            Text("Доступно обновление", fontWeight = FontWeight.Bold, color = Color(0xFFFFD54A))
-                            Text(manifest?.notes.orEmpty().ifBlank { "версия ${manifest?.versionName}" }, fontSize = 12.sp)
+                            Text(
+                                if (ready) "Обновление ${m.versionName} готово" else "Скачиваем обновление ${m.versionName}",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFD54A),
+                            )
+                            Text(m.notes.ifBlank { "версия ${m.versionName}" }, fontSize = 12.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = {
-                                    val m = manifest ?: return@Button
-                                    if (!Updater.canInstall(ctx)) {
-                                        Updater.openInstallSettings(ctx)
-                                        updateMsg = "Разрешите установку из этого приложения"
-                                        return@Button
-                                    }
-                                    scope.launch {
-                                        updateMsg = "Скачиваем…"
-                                        runCatching {
-                                            withContext(Dispatchers.IO) { Updater.download(ctx, m) }
-                                        }.onSuccess {
-                                            updateMsg = null
-                                            Updater.install(ctx, it)
-                                        }.onFailure {
-                                            updateMsg = "Ошибка: ${it.message}"
-                                            Log.error("ota", "download failed", it)
+                                Button(
+                                    enabled = ready,
+                                    onClick = {
+                                        if (!Updater.canInstall(ctx)) {
+                                            Updater.openInstallSettings(ctx)
+                                            updateMsg = "Разрешите установку из этого приложения"
+                                            return@Button
                                         }
-                                    }
-                                }) { Text("Установить") }
-                                TextButton(onClick = { updateMsg = null }) { Text("Позже") }
+                                        scope.launch {
+                                            updateMsg = null
+                                            runCatching {
+                                                withContext(Dispatchers.IO) { Updater.cached(ctx, m) ?: Updater.download(ctx, m) }
+                                            }.onSuccess {
+                                                Store.downloadedVersion = m.versionCode
+                                                downloaded = m.versionCode
+                                                Updater.install(ctx, it)
+                                            }.onFailure {
+                                                updateMsg = "Ошибка: ${it.message}"
+                                                Log.error("ota", "download failed", it)
+                                            }
+                                        }
+                                    },
+                                ) { Text(if (ready) "Установить" else "Скачиваем…") }
+                                TextButton(onClick = { updateDismissed = true; updateMsg = null }) { Text("Позже") }
                             }
                             updateMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D)) }
                         }
@@ -427,6 +499,7 @@ private fun Settings(
     var showCookie by remember { mutableStateOf(false) }
     var authMsg by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         authMsg = res.data?.getStringExtra(LoginActivity.EXTRA_MESSAGE)
             ?: if (res.resultCode == android.app.Activity.RESULT_OK) "Готово" else "Вход отменён"
@@ -477,6 +550,11 @@ private fun Settings(
             settingsLifecycle.addObserver(obs)
             onDispose { settingsLifecycle.removeObserver(obs) }
         }
+        fun activateOverlay() {
+            if (Access.canWrite(ctx) && Access.enable(ctx)) {
+                scope.launch { delay(1200); overlayReady = Access.enabled(ctx) }
+            } else Access.open(ctx)
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -499,12 +577,12 @@ private fun Settings(
                     overlayOn = on
                     Store.overlayEnabled = on
                     Live.overlay.value = on
-                    if (on && !overlayReady) openAccessibility(ctx)
+                    if (on && !overlayReady) activateOverlay()
                 },
             )
         }
         if (overlayOn && !overlayReady) {
-            Button(onClick = { openAccessibility(ctx) }, modifier = Modifier.padding(top = 6.dp)) {
+            Button(onClick = { activateOverlay() }, modifier = Modifier.padding(top = 6.dp)) {
                 Text("Открыть спецвозможности")
             }
         }
@@ -720,12 +798,6 @@ private fun sessionColor(): Color = when (Store.sessionState) {
     "auth" -> Color(0xFFFF6B6B)
     "limit", "error" -> Color(0xFFFFB74D)
     else -> Color(0xFF8A93A0)
-}
-
-private fun openAccessibility(ctx: Context) {
-    runCatching {
-        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
 }
 
 /** Системный диалог «не оптимизировать»; если его нет — общий список исключений. */

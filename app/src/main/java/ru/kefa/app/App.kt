@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import org.maplibre.android.MapLibre
@@ -38,11 +40,19 @@ class App : Application() {
             WorkManager.getInstance(ctx)
                 .enqueueUniquePeriodicWork("kefa-sync", ExistingPeriodicWorkPolicy.UPDATE, sync)
 
-            val update = PeriodicWorkRequestBuilder<UpdateWorker>(12, TimeUnit.HOURS)
+            val update = PeriodicWorkRequestBuilder<UpdateWorker>(6, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
             WorkManager.getInstance(ctx)
                 .enqueueUniquePeriodicWork("kefa-update", ExistingPeriodicWorkPolicy.UPDATE, update)
+        }
+
+        /** Скачать найденное обновление в фоне: приложение лишь предложит установить. */
+        fun downloadUpdate(ctx: Context) {
+            val req = OneTimeWorkRequestBuilder<UpdateWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(ctx).enqueueUniqueWork("kefa-ota", ExistingWorkPolicy.KEEP, req)
         }
     }
 }

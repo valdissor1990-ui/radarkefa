@@ -112,8 +112,9 @@ object Store {
         set(v) = p.edit().putLong("sessionAt", v).apply()
 
     /** Плавающее окно кэфа через спецвозможности. Переживает перезапуск приложения. */
+    /** Плавающий кэф включён по умолчанию; выключить можно в настройках. */
     var overlayEnabled: Boolean
-        get() = p.getBoolean("overlayEnabled", false)
+        get() = p.getBoolean("overlayEnabled", true)
         set(v) = p.edit().putBoolean("overlayEnabled", v).apply()
 
     var overlayX: Int
