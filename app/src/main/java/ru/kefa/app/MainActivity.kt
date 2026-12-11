@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -360,11 +361,12 @@ private fun Root() {
                         )
                     }
                 }
-                error?.let { if (!hasLocal) Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp) }
+                // Верхняя панель не скроллится: любые длинные строки обрезаем, иначе она перекроет вкладки.
+                error?.let { if (!hasLocal) Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 if (hasLocal && error != null) {
                     Text("сервер недоступен — показан личный замер", color = Color(0xFFFFB74D), fontSize = 12.sp)
                 }
-                autoMsg?.let { Text(it, color = Color(0xFFFFB74D), fontSize = 12.sp) }
+                autoMsg?.let { Text(it, color = Color(0xFFFFB74D), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 val setup = when {
                     !hasLoc -> "Включите геолокацию" to {
                         permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)

@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 
 /** Уведомление в шторке о новой версии: OTA не должен теряться в фоне. */
 object OtaNotify {
@@ -20,10 +22,18 @@ object OtaNotify {
                     .apply { description = "Новая версия Кэфы" }
             )
         }
-        // Если APK уже скачан и установка разрешена — тап сразу открывает установщик.
-        val apk = if (ready && Updater.canInstall(ctx)) Updater.cached(ctx, m) else null
-        val intent = apk?.let { Updater.installIntent(ctx, it) }
-            ?: Intent(ctx, MainActivity::class.java)
+        // Готовый APK всегда ведёт к установке. Если установка запрещена — в системные
+        // настройки, а не в главный экран: он может быть недоступен из-за бага в UI.
+        val apk = if (ready) Updater.cached(ctx, m) else null
+        val canInstall = apk != null && Updater.canInstall(ctx)
+        val intent = when {
+            apk != null && canInstall -> Updater.installIntent(ctx, apk)
+            apk != null -> Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${ctx.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            else -> Intent(ctx, MainActivity::class.java)
+        }
         val open = PendingIntent.getActivity(
             ctx,
             0,
@@ -31,7 +41,8 @@ object OtaNotify {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val text = when {
-            apk != null -> "Нажмите, чтобы установить"
+            canInstall -> "Нажмите, чтобы установить"
+            apk != null -> "Разрешите установку и нажмите снова"
             ready -> "Откройте Кэфу и нажмите «Установить»"
             else -> "Нажмите, чтобы открыть Кэфу"
         }
