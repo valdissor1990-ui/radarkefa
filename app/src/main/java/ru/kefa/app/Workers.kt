@@ -88,7 +88,11 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             OtaNotify.show(applicationContext, m, ready = true)
             Log.info("ota", "v${m.versionCode} ready")
             Result.success()
-        }.getOrElse { DeviceWorker.toWorkerResult(it) }
+        }.getOrElse {
+            // Проверка/загрузка и так идёт раз в 6 часов: ретрай только тратит сеть и батарею.
+            Log.warn("ota", "check failed: ${it.message}")
+            Result.success()
+        }
     }
 
     private fun progress(pct: Int): Notification {

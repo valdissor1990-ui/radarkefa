@@ -570,7 +570,8 @@ private fun Settings(
     var authMsg by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val masked = remember(localReady) { if (localReady) maskUser(Store.userId) else "" }
+    // Ключ — список аккаунтов: при переключении userId меняется, localReady остаётся true.
+    val masked = remember(localReady, accts) { if (localReady) maskUser(Store.userId) else "" }
     val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         authMsg = res.data?.getStringExtra(LoginActivity.EXTRA_MESSAGE)
             ?: if (res.resultCode == android.app.Activity.RESULT_OK) "Готово" else "Вход отменён"
@@ -593,7 +594,7 @@ private fun Settings(
         Text(
             if (localReady) "Аккаунт: $masked" else "Не вошёл — замеры не идут",
             fontSize = 13.sp,
-            color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
+            color = if (localReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
             modifier = Modifier.padding(top = 4.dp),
         )
         if (accts.size > 1) {
@@ -995,7 +996,7 @@ private fun Settings(
             Text(
                 if (localReady) "Личный источник настроен" else "Личный источник не настроен",
                 fontSize = 11.sp,
-                color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFF6B7480),
+                color = if (localReady) Color(0xFF7ED99A) else Color(0xFF6B7480),
                 modifier = Modifier.padding(top = 4.dp),
             )
             sessionMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 4.dp)) }
