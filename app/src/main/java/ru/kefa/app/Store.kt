@@ -331,10 +331,11 @@ object Store {
         get() = p.getBoolean("crashPending", false)
         set(v) = p.edit().putBoolean("crashPending", v).apply()
 
-    val installId: String
-        get() = p.getString("installId", null) ?: UUID.randomUUID().toString().also {
+    val installId: String by lazy {
+        p.getString("installId", null) ?: UUID.randomUUID().toString().also {
             p.edit().putString("installId", it).apply()
         }
+    }
 
     fun resetDevice() {
         memKey = null

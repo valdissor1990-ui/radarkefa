@@ -40,10 +40,12 @@ object Updater {
 
     fun openInstallSettings(context: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { Log.warn("ota", "install settings: ${it.message}") }
         }
     }
 
@@ -63,7 +65,10 @@ object Updater {
     private fun downloadLocked(context: Context, m: OtaManifest, onProgress: ((Long, Long) -> Unit)?): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "app-${m.versionCode}.apk")
-        cached(context, m)?.let { return it }
+        cached(context, m)?.let { it ->
+            if (runCatching { verifyArchiveSignature(context, it) }.isSuccess) return it
+            it.delete()
+        }
 
         // Докачка: .part переживает смерть процесса, Range продолжает с места обрыва.
         val part = File(dir, "app-${m.versionCode}.apk.part")

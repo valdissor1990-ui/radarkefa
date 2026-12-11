@@ -440,26 +440,28 @@ private fun Root() {
                                         scope.launch {
                                             updateMsg = null
                                             downloading = true
-                                            runCatching {
+                                            try {
                                                 withContext(Dispatchers.IO) {
                                                     Updater.download(ctx, m) { done, total ->
                                                         dlProgress = done to total
                                                     }
                                                 }
-                                            }.onSuccess {
                                                 Store.downloadedVersion = m.versionCode
                                                 downloaded = m.versionCode
                                                 updateMsg = "Скачано. Нажмите «Установить»."
-                                            }.onFailure {
-                                                updateMsg = if (it.message?.contains("уже идёт") == true) {
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                updateMsg = if (e.message?.contains("уже идёт") == true) {
                                                     "Обновление уже скачивается в фоне — подождите."
                                                 } else {
-                                                    "Ошибка: ${it.message}"
+                                                    "Ошибка: ${e.message}"
                                                 }
-                                                Log.error("ota", "download failed", it)
+                                                Log.error("ota", "download failed", e)
+                                            } finally {
+                                                downloading = false
+                                                dlProgress = null
                                             }
-                                            downloading = false
-                                            dlProgress = null
                                         }
                                     },
                                 ) { Text(if (ready) "Установить" else if (downloading) "Скачиваем…" else "Скачать") }
@@ -541,6 +543,7 @@ private fun Root() {
                             }
                         }
                     },
+                    localReady = localReady,
                     message = updateMsg,
                     sessionMsg = sessionMsg,
                 )
@@ -556,6 +559,7 @@ private fun Settings(
     onCheckUpdate: () -> Unit,
     onReset: () -> Unit,
     onCheckSession: (String, String) -> Unit,
+    localReady: Boolean,
     message: String?,
     sessionMsg: String?,
 ) {
@@ -566,6 +570,7 @@ private fun Settings(
     var authMsg by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val masked = remember(localReady) { if (localReady) maskUser(Store.userId) else "" }
     val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         authMsg = res.data?.getStringExtra(LoginActivity.EXTRA_MESSAGE)
             ?: if (res.resultCode == android.app.Activity.RESULT_OK) "Готово" else "Вход отменён"
@@ -586,7 +591,7 @@ private fun Settings(
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
         Text("Яндекс", fontWeight = FontWeight.Bold)
         Text(
-            if (Store.localReady) "Аккаунт: ${maskUser(Store.userId)}" else "Не вошёл — замеры не идут",
+            if (localReady) "Аккаунт: $masked" else "Не вошёл — замеры не идут",
             fontSize = 13.sp,
             color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
             modifier = Modifier.padding(top = 4.dp),
@@ -918,7 +923,7 @@ private fun Settings(
                 Button(onClick = {
                     authLauncher.launch(Intent(ctx, LoginActivity::class.java))
                 }) { Text("Добавить аккаунт") }
-                if (Store.localReady) {
+                if (localReady) {
                     TextButton(onClick = {
                         authLauncher.launch(
                             Intent(ctx, LoginActivity::class.java).putExtra(LoginActivity.EXTRA_RESTORE, true)
@@ -988,7 +993,7 @@ private fun Settings(
                 }
             }
             Text(
-                if (Store.localReady) "Личный источник настроен" else "Личный источник не настроен",
+                if (localReady) "Личный источник настроен" else "Личный источник не настроен",
                 fontSize = 11.sp,
                 color = if (Store.localReady) Color(0xFF7ED99A) else Color(0xFF6B7480),
                 modifier = Modifier.padding(top = 4.dp),
