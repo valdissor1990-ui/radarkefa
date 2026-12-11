@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -414,7 +415,14 @@ private fun Root() {
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFFFD54A),
                             )
-                            Text(m.notes.ifBlank { "версия ${m.versionName}" }, fontSize = 12.sp)
+                            // Карточка живёт в topBar: длинные заметки не должны растягивать его на весь экран.
+                            Text(
+                                m.notes.ifBlank { "версия ${m.versionName}" },
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     enabled = !downloading,
