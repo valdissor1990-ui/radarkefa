@@ -54,4 +54,18 @@ class EngineReportTest {
         assertEquals(200, Engine.report(id, body(tariff = "econom")).first)
         assertEquals(200, Engine.report(id, body(tariff = "comfort")).first)
     }
+
+    @Test
+    fun `rejects report far from last known location`() {
+        val id = Engine.register(JSONObject().put("model", "test")).getString("deviceId")
+        Engine.touchLocation(id, 56.99, 40.97)
+        assertEquals(400, Engine.report(id, body(lat = 57.05, lon = 41.03)).first)
+    }
+
+    @Test
+    fun `accepts report near last known location`() {
+        val id = Engine.register(JSONObject().put("model", "test")).getString("deviceId")
+        Engine.touchLocation(id, 56.99, 40.97)
+        assertEquals(200, Engine.report(id, body(lat = 56.995, lon = 40.975)).first)
+    }
 }

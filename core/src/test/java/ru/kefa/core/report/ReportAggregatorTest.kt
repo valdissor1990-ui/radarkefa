@@ -71,6 +71,15 @@ class ReportAggregatorTest {
     }
 
     @Test
+    fun `отчёт с часами впереди в пределах допуска виден`() {
+        val a = ReportAggregator()
+        assertTrue(a.add(report("d1", 1.4, 40, at = now + 30_000), now))
+        val s = a.summary("s11", "econom", now)!!
+        assertEquals(1.4, s.kef, 0.001)
+        assertEquals(1, s.count)
+    }
+
+    @Test
     fun separatesTariffsAndSectors() {
         val a = ReportAggregator()
         a.add(report("d1", 1.2, 20, tariff = "econom"), now)

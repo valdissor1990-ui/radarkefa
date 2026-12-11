@@ -50,7 +50,11 @@ class ReportAggregator(
     @Synchronized
     fun summary(sectorId: String, tariff: String, nowMs: Long): DriverSummary? {
         val cell = cells[key(sectorId, tariff)] ?: return null
-        val fresh = cell.values.filter { nowMs - it.observedAtMs in 0..ttlMs }
+        // Допускаем небольшой сдвиг часов устройства вперёд: иначе принятый report
+        // не виден до наступления его observedAtMs.
+        val fresh = cell.values.filter {
+            it.observedAtMs >= nowMs - ttlMs && it.observedAtMs <= nowMs + CLOCK_SKEW_MS
+        }
         if (fresh.isEmpty()) return null
         val kef = median(fresh.map { it.kef }) ?: return null
         val rubs = fresh.mapNotNull { it.extraRub }

@@ -25,7 +25,8 @@ object SectorMerge {
         val r = Merger.merge(local, dispatch, now, Config.REPORT_TTL_MS, Config.DISPATCH_TTL_MS)
         if (r.status == MergeStatus.NO_DATA) return null
         val shownAt = when (r.status) {
-            MergeStatus.DIVERGENT -> maxOf(local?.observedAtMs ?: 0L, dispatch?.observedAtMs ?: 0L)
+            // Диапазон включает старый источник — возраст честнее считать по нему.
+            MergeStatus.DIVERGENT -> listOfNotNull(local?.observedAtMs, dispatch?.observedAtMs).minOrNull() ?: 0L
             else -> if (r.source == Source.LOCAL) local?.observedAtMs ?: 0L else dispatch?.observedAtMs ?: 0L
         }
         return SectorValue(
@@ -53,6 +54,6 @@ object SectorMerge {
         kMin = null,
         extraRub = extraRub,
         observedAtMs = atMs,
-        status = ObservationStatus.OK,
+        status = if (baseDrift) ObservationStatus.OUTLIER else ObservationStatus.OK,
     )
 }

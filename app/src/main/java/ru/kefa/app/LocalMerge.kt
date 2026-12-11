@@ -1,6 +1,7 @@
 package ru.kefa.app
 
 import ru.kefa.core.Config
+import ru.kefa.core.Sectors
 import ru.kefa.core.local.LocalMeasure
 import ru.kefa.core.local.LocalSource
 import ru.kefa.core.merge.MergeStatus
@@ -42,6 +43,8 @@ object LocalHub {
 
     /** Свежий замер уходит на сервер: только успешные тарифы, координаты — 3 знака. */
     private fun report(m: LocalMeasure, lat: Double, lon: Double) {
+        // Вне сетки сервер всё равно ответит 400 — не тратим запросы.
+        if (!Sectors.contains(lat, lon)) return
         for (o in m.here) {
             val k = o.k ?: continue
             if (o.status != ObservationStatus.OK) continue

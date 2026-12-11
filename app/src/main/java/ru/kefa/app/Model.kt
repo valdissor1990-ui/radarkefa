@@ -35,6 +35,7 @@ data class Reading(
     val extraRub: Int?,
     val atMs: Long,
     val count: Int = 1,
+    val baseDrift: Boolean = false,
 )
 
 /** Серверный блок сектора: замер диспетчера и данные водителей раздельно. */
@@ -185,7 +186,7 @@ object Parse {
         if (o == null || o.isNull("kef")) return null
         val kef = d(o, "kef") ?: return null
         val at = l(o, "measuredAt") ?: l(o, "observedAtMs") ?: return null
-        return Reading(kef, l(o, "extraRub")?.toInt(), at, o.optInt("count", 1))
+        return Reading(kef, l(o, "extraRub")?.toInt(), at, o.optInt("count", 1), o.optBoolean("baseDrift", false))
     }
 
     fun sectors(root: JSONObject): List<SectorCell> {

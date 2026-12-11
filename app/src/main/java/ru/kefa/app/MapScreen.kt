@@ -94,19 +94,21 @@ fun MapScreen(
         snapshot?.sectors.orEmpty()
             .filter { it.tariff == tariff }
             .forEach { s -> SectorMerge.value(s, at)?.let { m[s.id] = it } }
-        // Сервер недоступен или ещё не знает свой сектор — показываем личный замер водителя.
+        // Свой свежий замер важнее серверного: social появится только после refresh.
         val lr = localReadings[tariff]
-        if (ownSector != null && m[ownSector] == null && lr != null &&
-            at - lr.atMs <= Config.REPORT_TTL_MS
-        ) {
-            m[ownSector] = SectorValue(
-                kef = lr.kef,
-                rub = lr.extraRub,
-                lowRub = null,
-                highRub = lr.extraRub,
-                note = "своя учётка",
-                ageSec = ((at - lr.atMs).coerceAtLeast(0L)) / 1000L,
-            )
+        if (ownSector != null && lr != null && at - lr.atMs <= Config.REPORT_TTL_MS) {
+            val cur = m[ownSector]
+            val localAge = (at - lr.atMs).coerceAtLeast(0L)
+            if (cur == null || cur.ageSec * 1000L > localAge) {
+                m[ownSector] = SectorValue(
+                    kef = lr.kef,
+                    rub = lr.extraRub,
+                    lowRub = null,
+                    highRub = lr.extraRub,
+                    note = "своя учётка",
+                    ageSec = localAge / 1000L,
+                )
+            }
         }
         m
     }
@@ -269,6 +271,20 @@ fun MapScreen(
             }
         }
 
+        val outside = localReadings[tariff]
+        if (ownSector == null && outside != null && now - outside.atMs <= Config.REPORT_TTL_MS) {
+            Text(
+                "Вы вне секторов" + (outside.extraRub?.let { " · $it ₽" } ?: ""),
+                fontSize = 12.sp,
+                color = Color(0xFFFFD54A),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 58.dp)
+                    .background(Color(0xE6101214), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
         if (!styleReady && mapView != null) {
             SectorGrid(values, ownSector, selected, onSelect = { selected = it })
             if (failed) {
@@ -307,7 +323,9 @@ fun MapScreen(
                 name = s.name,
                 v = v,
                 isOwn = s.id == ownSector,
-                history = remember(v?.rub, tariff, now / 30_000) { History.tail(ctx, tariff) },
+                history = remember(v?.rub, tariff, ownSector, now / 30_000) {
+                    if (s.id == ownSector) History.tail(ctx, tariff) else emptyList()
+                },
                 onClose = { selected = null },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -556,7 +574,7 @@ private fun SectorCard(
                 }
             }
             if (history.size >= 2) {
-                Text("Динамика за час", fontSize = 11.sp, color = Color(0xFF8A93A0), modifier = Modifier.padding(top = 8.dp))
+                Text("Ваши замеры за час", fontSize = 11.sp, color = Color(0xFF8A93A0), modifier = Modifier.padding(top = 8.dp))
                 Spark(history)
             }
         }

@@ -396,6 +396,7 @@ object Engine {
                                     .put("kef", it.kef!!)
                                     .put("extraRub", it.extraRub ?: JSONObject.NULL)
                                     .put("measuredAt", it.measuredAt)
+                                    .put("baseDrift", it.baseDrift)
                             } ?: JSONObject.NULL
                         )
                         .put(
@@ -421,6 +422,14 @@ object Engine {
         val sector = Sectors.of(lat, lon) ?: return reject(400, "outside city")
         val tariff = body.optString("tariff")
         if (Config.tariffs.none { it.id == tariff }) return reject(400, "unknown tariff")
+        // Report не должен приходить из сектора, далёкого от последней известной точки устройства.
+        // shortcut: это только грубая защита от накрутки; подделка /api/snapshot её обходит.
+        val known = devices[deviceId]
+        val kLat = known?.lat
+        val kLon = known?.lon
+        if (known != null && kLat != null && kLon != null && now - known.locAt <= LOCATION_FRESH_MS) {
+            if (distanceKm(lat, lon, kLat, kLon) > REPORT_MAX_DRIFT_KM) return reject(400, "location mismatch")
+        }
         if (!body.has("observedAtMs")) return reject(400, "observedAtMs required")
         val kef = body.optDouble("kef", Double.NaN)
         val extraRub = if (body.has("extraRub") && !body.isNull("extraRub")) body.optInt("extraRub") else null
@@ -506,6 +515,17 @@ object Engine {
         Log.info("cmd", "в очередь $deviceId: $type")
     }
 
+    private fun distanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2)
+        return 6371.0 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+    }
+
     private const val REPORT_MIN_INTERVAL_MS = 60_000L
     private const val DRIVER_TTL_MS = 3 * 60_000L
+    private const val REPORT_MAX_DRIFT_KM = 5.0
+    private const val LOCATION_FRESH_MS = 5 * 60_000L
 }

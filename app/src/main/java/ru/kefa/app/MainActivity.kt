@@ -494,7 +494,7 @@ private fun Root() {
                     localReadings = localReadings,
                     drivers = snapshot?.drivers.orEmpty().filter { it.id != Store.deviceId },
                 )
-                1 -> ServerTab(snapshot, error, loading, onCheck = { scope.launch { refresh() } })
+                1 -> ServerTab(snapshot, error, loading, ownSector, myLoc != null, onCheck = { scope.launch { refresh() } })
                 else -> Settings(
                     serverUrl = serverUrl,
                     onServerUrl = { serverUrl = it },
@@ -1033,7 +1033,14 @@ private fun Settings(
 }
 
 @Composable
-private fun ServerTab(snapshot: Snapshot?, error: String?, loading: Boolean, onCheck: () -> Unit) {
+private fun ServerTab(
+    snapshot: Snapshot?,
+    error: String?,
+    loading: Boolean,
+    ownSector: String?,
+    hasFix: Boolean,
+    onCheck: () -> Unit,
+) {
     val now = System.currentTimeMillis()
     val updated = snapshot?.updatedAt?.toLongOrNull()
     val sectorsWithData = snapshot?.sectors?.map { it.id }?.distinct()?.size ?: 0
@@ -1062,7 +1069,24 @@ private fun ServerTab(snapshot: Snapshot?, error: String?, loading: Boolean, onC
         )
         Store.lastReportSector?.let { Text("Последний report: $it", fontSize = 12.sp, color = Color(0xFFB8C0CC)) }
         if (Loc.hasPermission(LocalContext.current)) {
-            Text("Свой сектор: ${Store.lastReportSector ?: "не определён"}", fontSize = 12.sp, color = Color(0xFFB8C0CC), modifier = Modifier.padding(top = 2.dp))
+            Text(
+                "Свой сектор: " + when {
+                    !hasFix -> "не определён"
+                    ownSector == null -> "вне секторов"
+                    else -> ownSector
+                },
+                fontSize = 12.sp,
+                color = if (hasFix && ownSector == null) Color(0xFFFFB74D) else Color(0xFFB8C0CC),
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            if (hasFix && ownSector == null) {
+                Text(
+                    "Вне сетки замер в точке работает, но в социальную карту не передаётся.",
+                    fontSize = 11.sp,
+                    color = Color(0xFF6B7480),
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
         Button(onClick = onCheck, enabled = !loading, modifier = Modifier.padding(top = 14.dp)) {
             Text(if (loading) "Проверяем…" else "Проверить связь")
