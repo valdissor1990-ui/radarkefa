@@ -42,7 +42,11 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
     override suspend fun doWork(): Result {
         if (Store.quit) return Result.success()
         val m = runCatching { Api.latest() }.getOrNull() ?: return Result.success()
-        if (!Updater.updateAvailable(m)) return Result.success()
+        if (!Updater.updateAvailable(m)) {
+            OtaNotify.cancel(applicationContext)
+            return Result.success()
+        }
+        OtaNotify.show(applicationContext, m, ready = Updater.cached(applicationContext, m) != null)
         return runCatching {
             // Long-running worker: без foreground MIUI душит загрузку 36 МБ.
             setForeground(
@@ -64,6 +68,7 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                     .notify(NOTIF, progress(100))
             }
             Store.downloadedVersion = m.versionCode
+            OtaNotify.show(applicationContext, m, ready = true)
             Log.info("ota", "v${m.versionCode} ready")
             Result.success()
         }.getOrElse {

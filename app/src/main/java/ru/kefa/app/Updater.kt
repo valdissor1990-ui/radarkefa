@@ -144,12 +144,16 @@ object Updater {
         if (Security.sha256(apkCert) != current) throw ApiException("apk signed by another key")
     }
 
-    fun install(context: Context, apk: File) {
+    /** Интент системного установщика: его же открывает тап по уведомлению «готово». */
+    fun installIntent(context: Context, apk: File): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
-        val intent = Intent(Intent.ACTION_VIEW)
+        return Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
+    }
+
+    fun install(context: Context, apk: File) {
+        runCatching { context.startActivity(installIntent(context, apk)) }
             .onFailure { throw ApiException("установщик не открылся: ${it.message}") }
     }
 }
