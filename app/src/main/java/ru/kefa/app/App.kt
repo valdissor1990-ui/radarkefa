@@ -19,9 +19,10 @@ class App : Application() {
         Live.overlay.value = Store.overlayEnabled
         Live.overlayTariffs.value = Store.overlayTariffs
         MapLibre.getInstance(this)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             Log.crash(e)
-            Thread.getDefaultUncaughtExceptionHandler()?.uncaughtException(t, e)
+            prevHandler?.uncaughtException(t, e)
         }
         Security.verifyOrWarn(this)
         // После «Закрыть полностью» система может поднять процесс ради accessibility-сервиса.

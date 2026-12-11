@@ -32,8 +32,9 @@ object Log {
 
     private fun write(level: String, tag: String, msg: String) {
         if (!ready) return
-        val line = "${fmt.format(Date())} $level/$tag: ${msg.replace('\n', ' ')}\n"
         synchronized(lock) {
+            // SimpleDateFormat не потокобезопасен: форматируем под тем же lock, что и запись.
+            val line = "${fmt.format(Date())} $level/$tag: ${msg.replace('\n', ' ')}\n"
             runCatching {
                 val f = File(dir, "app.log")
                 if (f.length() > MAX) {
