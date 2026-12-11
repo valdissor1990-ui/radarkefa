@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 
 class DeviceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
@@ -31,9 +32,25 @@ class DeviceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 Store.lastLogLine = Log.tail(1).lastOrNull()
             }
             Result.success()
-        }.getOrElse {
-            Log.warn("sync", "failed: ${it.message}")
-            Result.retry()
+        }.getOrElse { DeviceWorker.toWorkerResult(it) }
+    }
+
+    companion object {
+        /** Превращает исключение работы в Result: отмена пробрасывается, 4xx (кроме 408/429) — 실패, остальное — ретрай. */
+        @JvmStatic
+        internal fun toWorkerResult(e: Throwable): Result {
+            if (e is CancellationException) throw e
+            val code = if (e is ApiException) e.code else 0
+            return when {
+                code in 400..499 && code !in listOf(408, 429) -> {
+                    Log.warn("worker", "permanent error code=$code")
+                    Result.failure()
+                }
+                else -> {
+                    Log.warn("worker", "retrying after: ${e.message}")
+                    Result.retry()
+                }
+            }
         }
     }
 }
@@ -71,10 +88,7 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             OtaNotify.show(applicationContext, m, ready = true)
             Log.info("ota", "v${m.versionCode} ready")
             Result.success()
-        }.getOrElse {
-            Log.warn("ota", "check failed: ${it.message}")
-            Result.success()
-        }
+        }.getOrElse { DeviceWorker.toWorkerResult(it) }
     }
 
     private fun progress(pct: Int): Notification {
