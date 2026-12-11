@@ -116,47 +116,55 @@ fun MapScreen(
     var attempt by remember { mutableStateOf(0) }
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     var centered by remember { mutableStateOf(false) }
-    val mapView = remember { MapView(ctx).apply { onCreate(null) } }
+    // На старых GPU MapLibre может не подняться: показываем список секторов без карты.
+    val mapView = remember { runCatching { MapView(ctx).apply { onCreate(null) } }.getOrNull() }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
+    DisposableEffect(lifecycle, mapView) {
+        val mv = mapView ?: return@DisposableEffect onDispose { }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_START -> mv.onStart()
+                Lifecycle.Event.ON_RESUME -> mv.onResume()
+                Lifecycle.Event.ON_PAUSE -> mv.onPause()
+                Lifecycle.Event.ON_STOP -> mv.onStop()
                 else -> Unit
             }
         }
         lifecycle.addObserver(observer)
-        mapView.onStart()
-        mapView.onResume()
+        mv.onStart()
+        mv.onResume()
         onDispose {
             lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onStop()
-            mapView.onDestroy()
+            mv.onPause()
+            mv.onStop()
+            mv.onDestroy()
         }
     }
 
     LaunchedEffect(mapView) {
-        mapView.getMapAsync { map ->
-            mapRef = map
-            map.cameraPosition = CameraPosition.Builder()
-                .target(LatLng(57.05, 41.35))
-                .zoom(8.3)
-                .build()
-            map.uiSettings.isRotateGesturesEnabled = false
-            map.uiSettings.isAttributionEnabled = true
-            map.addOnCameraIdleListener {
-                val p = map.cameraPosition
-                Log.info("map", "camera z=${"%.2f".format(p.zoom)} ${p.target?.latitude},${p.target?.longitude}")
+        val mv = mapView ?: return@LaunchedEffect
+        runCatching {
+            mv.getMapAsync { map ->
+                mapRef = map
+                map.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(57.05, 41.35))
+                    .zoom(8.3)
+                    .build()
+                map.uiSettings.isRotateGesturesEnabled = false
+                map.uiSettings.isAttributionEnabled = true
+                map.addOnCameraIdleListener {
+                    val p = map.cameraPosition
+                    Log.info("map", "camera z=${"%.2f".format(p.zoom)} ${p.target?.latitude},${p.target?.longitude}")
+                }
+                map.addOnMapClickListener { ll ->
+                    selected = Sectors.of(ll.latitude, ll.longitude)?.id
+                    true
+                }
             }
-            map.addOnMapClickListener { ll ->
-                selected = Sectors.of(ll.latitude, ll.longitude)?.id
-                true
-            }
+        }.onFailure {
+            Log.warn("map", "getMapAsync: ${it.message}")
+            failed = true
         }
     }
 
@@ -229,7 +237,17 @@ fun MapScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        if (mapView != null) {
+            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Карта недоступна на этом устройстве.\nСекторы — во вкладке «Сервер».",
+                    fontSize = 13.sp,
+                    color = Color(0xFFB8C0CC),
+                )
+            }
+        }
 
         Box(
             Modifier
@@ -251,7 +269,7 @@ fun MapScreen(
             }
         }
 
-        if (!styleReady) {
+        if (!styleReady && mapView != null) {
             SectorGrid(values, ownSector, selected, onSelect = { selected = it })
             if (failed) {
                 Column(

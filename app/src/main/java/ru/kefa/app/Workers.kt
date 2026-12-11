@@ -13,6 +13,14 @@ import androidx.work.WorkerParameters
 class DeviceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         if (Store.quit) return Result.success()
+        // Резерв фона: будильник/WorkManager поднимают сервис или делают один замер.
+        if (Store.bgEnabled && !KefaService.isRunning) {
+            KefaService.start(applicationContext)
+            if (!KefaService.isRunning) {
+                runCatching { BgLoop.measureNow(applicationContext) }
+                    .onFailure { Log.warn("bg", "wake measure: ${it.message}") }
+            }
+        }
         return runCatching {
             val snap = Sync.once()
             Log.info("sync", "cells=${snap.cells.size} stale=${snap.stale}")
@@ -50,6 +58,10 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                     applicationContext.getSystemService(NotificationManager::class.java)
                         .notify(NOTIF, progress(pct))
                 }
+            }
+            runCatching {
+                applicationContext.getSystemService(NotificationManager::class.java)
+                    .notify(NOTIF, progress(100))
             }
             Store.downloadedVersion = m.versionCode
             Log.info("ota", "v${m.versionCode} ready")

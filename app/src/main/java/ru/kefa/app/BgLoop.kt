@@ -1,6 +1,7 @@
 package ru.kefa.app
 
 import android.content.Context
+import android.os.PowerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,8 +13,8 @@ import kotlinx.coroutines.launch
 import ru.kefa.core.model.ObservationStatus
 
 /**
- * Фоновый цикл живёт в процессе приложения. Процесс держит либо экран,
- * либо foreground-сервис, либо accessibility-сервис — цикла это не касается.
+ * Фоновый цикл живёт в процессе приложения. Процесс держит foreground-сервис,
+ * а после его смерти цикл поднимают будильник и WorkManager.
  */
 object BgLoop {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -21,6 +22,7 @@ object BgLoop {
 
     @Synchronized
     fun start(ctx: Context) {
+        if (!Store.bgEnabled || Store.quit) return
         if (job?.isActive == true) return
         val app = ctx.applicationContext
         job = scope.launch { run(app) }
@@ -31,6 +33,9 @@ object BgLoop {
         job?.cancel()
         job = null
     }
+
+    /** Один замер по запросу: будильник или WorkManager, когда сервис не поднялся. */
+    suspend fun measureNow(ctx: Context) = measureOnce(ctx)
 
     private suspend fun run(ctx: Context) {
         // Даём экрану шанс подняться: при обычном запуске он сам сделает первый замер.
@@ -56,21 +61,30 @@ object BgLoop {
     }
 
     private suspend fun measureOnce(ctx: Context) {
-        if (!Store.localReady) return
-        val loc = Loc.current(ctx) ?: return
-        Live.location.value = loc
-        val m = runCatching { LocalHub.measureHere(loc.first, loc.second) }
-            .onFailure { Log.warn("bg", "локальный замер: ${it.message}") }
-            .getOrNull() ?: return
-        val fresh = m.here
-            .filter { it.status == ObservationStatus.OK && it.k != null }
-            .associate { it.cellId.substringAfterLast(':') to Reading(it.k!!, it.extraRub, it.observedAtMs) }
-        if (fresh.isNotEmpty()) {
-            Live.local.value = fresh
-            History.add(ctx, fresh)
-            Signal.check(ctx, fresh)
+        if (!Store.localReady || !Store.bgEnabled || Store.quit) return
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kefa:measure")
+        runCatching { lock.acquire(30_000) }
+        try {
+            val loc = Loc.current(ctx) ?: return
+            Live.location.value = loc
+            val m = runCatching { LocalHub.measureHere(loc.first, loc.second) }
+                .onFailure { Log.warn("bg", "локальный замер: ${it.message}") }
+                .getOrNull() ?: return
+            Store.bgLastAt = System.currentTimeMillis()
+            val fresh = m.here
+                .filter { it.status == ObservationStatus.OK && it.k != null }
+                .associate { it.cellId.substringAfterLast(':') to Reading(it.k!!, it.extraRub, it.observedAtMs) }
+            if (fresh.isNotEmpty()) {
+                Live.local.value = fresh
+                History.add(ctx, fresh)
+                Signal.check(ctx, fresh)
+                KefaWidget.publish(ctx, fresh)
+            }
+            Log.info("bg", "замер ok=${fresh.size} rub=${fresh["econom"]?.extraRub}")
+        } finally {
+            runCatching { if (lock.isHeld) lock.release() }
         }
-        Log.info("bg", "замер ok=${fresh.size} rub=${fresh["econom"]?.extraRub}")
     }
 
     private suspend fun syncOnce() {

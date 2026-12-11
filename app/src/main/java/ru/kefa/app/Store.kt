@@ -275,14 +275,25 @@ object Store {
         get() = p.getInt("signalVolume", 80)
         set(v) = p.edit().putInt("signalVolume", v.coerceIn(1, 100)).apply()
 
+    /** Фоновая работа: замеры, уведомление, сигнал. Выключается пользователем. */
+    var bgEnabled: Boolean
+        get() = p.getBoolean("bgEnabled", true)
+        set(v) = p.edit().putBoolean("bgEnabled", v).apply()
+
+    /** Время последнего успешного фонового замера. */
+    var bgLastAt: Long
+        get() = p.getLong("bgLastAt", 0L)
+        set(v) = p.edit().putLong("bgLastAt", v).apply()
+
     /** Строка для виджета: последнее показание и время. */
     var widgetLine: String
         get() = p.getString("widgetLine", "нет данных") ?: "нет данных"
         set(v) = p.edit().putString("widgetLine", v).apply()
 
-    var widgetNote: String
-        get() = p.getString("widgetNote", "") ?: ""
-        set(v) = p.edit().putString("widgetNote", v).apply()
+    /** Момент показания для виджета: возраст считается при отрисовке. */
+    var widgetAt: Long
+        get() = p.getLong("widgetAt", 0L)
+        set(v) = p.edit().putLong("widgetAt", v).apply()
 
     var overlayX: Int
         get() = p.getInt("overlayX", 40)

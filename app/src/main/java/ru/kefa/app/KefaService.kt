@@ -39,6 +39,11 @@ class KefaService : Service() {
             stopSelf()
             return
         }
+        if (!Store.bgEnabled) {
+            startForeground(NOTIF, notification(null, "фон выключен"))
+            stopSelf()
+            return
+        }
         val n = notification(null, "запускается")
         // Android 14+ запрещает тип location без разрешения; без него сервис не нужен.
         val started = runCatching {
@@ -52,6 +57,8 @@ class KefaService : Service() {
             stopSelf()
             return
         }
+        isRunning = true
+        Wake.cancel(this)
         BgLoop.start(this)
         scope.launch { Live.local.collect { onLocal() } }
         scope.launch { Live.error.collect { updateNotification() } }
@@ -76,14 +83,21 @@ class KefaService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    /** Свайп приложения из недавних закрывает всё: окно, сервис и процесс. */
+    /** Свайп из недавних не должен убивать фон, если пользователь его включил. */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!Store.quit) Quit.now(this)
+        if (!Store.quit && Store.bgEnabled) {
+            // Система могла убить сервис вместе с задачей — будильник вернёт его.
+            Wake.schedule(this)
+        } else if (!Store.quit) {
+            Quit.now(this)
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        isRunning = false
         scope.cancel()
+        if (Store.bgEnabled && !Store.quit) Wake.schedule(this)
         super.onDestroy()
     }
 
@@ -113,18 +127,7 @@ class KefaService : Service() {
     /** Один общий источник: уведомление, виджет и сигнал о высоком кэфе. */
     private fun onLocal() {
         updateNotification()
-        val t = Live.tariff.value
-        val r = Live.local.value[t]
-        val name = when (t) {
-            "econom" -> "Эконом"
-            "comfort" -> "Комфорт"
-            else -> t
-        }
-        Store.widgetLine = r?.extraRub?.let { "$name · $it ₽" } ?: "—"
-        Store.widgetNote = r?.atMs?.takeIf { it > 0 }
-            ?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(it)) }
-            .orEmpty()
-        KefaWidget.push(this)
+        KefaWidget.publish(this, Live.local.value)
         Signal.check(this, Live.local.value)
     }
 
@@ -149,12 +152,22 @@ class KefaService : Service() {
         private const val CHANNEL = "kefa-live"
         private const val NOTIF = 1
 
+        /** Жив ли foreground-сервис: по этому флагу UI и будильник решают, поднимать ли его. */
+        @Volatile
+        var isRunning = false
+            private set
+
         /** Повторный вызов безопасен: сервис просто получает onStartCommand ещё раз. */
         fun start(ctx: Context) {
-            if (Store.quit || !Loc.hasPermission(ctx)) return
+            if (Store.quit || !Store.bgEnabled || !Loc.hasPermission(ctx)) return
             runCatching {
                 ContextCompat.startForegroundService(ctx, Intent(ctx, KefaService::class.java))
             }
+        }
+
+        fun stop(ctx: Context) {
+            isRunning = false
+            runCatching { ctx.stopService(Intent(ctx, KefaService::class.java)) }
         }
     }
 }

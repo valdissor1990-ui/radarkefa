@@ -10,12 +10,20 @@ import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
 
 object Updater {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
         .build()
+
+    private val lock = ReentrantLock()
+
+    /** Идёт ли загрузка APK: второй запрос не должен ждать её в блокировке. */
+    @Volatile
+    var busy = false
+        private set
 
     fun updateAvailable(m: OtaManifest?): Boolean = m != null && m.versionCode > BuildConfig.VERSION_CODE
 
@@ -40,8 +48,19 @@ object Updater {
     }
 
     /** Скачивает APK в кэш, сверяет SHA-256 (если GitHub его отдал) и подпись. */
-    @Synchronized
     fun download(context: Context, m: OtaManifest, onProgress: ((Long, Long) -> Unit)? = null): File {
+        // Второй вызов (воркер + кнопка) не ждёт первый, а сразу говорит «уже идёт».
+        if (!lock.tryLock()) throw ApiException("загрузка уже идёт")
+        busy = true
+        try {
+            return downloadLocked(context, m, onProgress)
+        } finally {
+            busy = false
+            lock.unlock()
+        }
+    }
+
+    private fun downloadLocked(context: Context, m: OtaManifest, onProgress: ((Long, Long) -> Unit)?): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "app-${m.versionCode}.apk")
         cached(context, m)?.let { return it }
@@ -130,6 +149,7 @@ object Updater {
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
+            .onFailure { throw ApiException("установщик не открылся: ${it.message}") }
     }
 }

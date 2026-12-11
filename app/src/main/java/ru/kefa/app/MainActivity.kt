@@ -68,6 +68,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -84,12 +85,16 @@ class MainActivity : ComponentActivity() {
         // Пользователь запустил приложение вручную — снимаем флаг полного закрытия.
         val wasQuit = Store.quit
         Store.quit = false
-        BgLoop.start(this)
+        if (Store.bgEnabled) {
+            BgLoop.start(this)
+            KefaService.start(this)
+            Wake.schedule(this)
+        }
         if (wasQuit) App.schedule(this)
         // Если право WRITE_SECURE_SETTINGS выдано через ADB, включаем спецвозможность сами.
         if (Store.overlayEnabled && !Access.enabled(this)) Access.enable(this)
         // Фоновый цикл и постоянное уведомление: приложение продолжает жить, когда свёрнуто.
-        KefaService.start(this)
+        if (Store.bgEnabled) KefaService.start(this)
         setContent { KefaTheme { Root() } }
     }
 }
@@ -244,6 +249,7 @@ private fun Root() {
                     hasLoc = Loc.hasPermission(ctx)
                     localReady = Store.localReady
                     downloaded = Store.downloadedVersion
+                    if (Store.bgEnabled && !KefaService.isRunning) KefaService.start(ctx)
                     scope.launch { refresh(); locateAndReport() }
                 }
                 Lifecycle.Event.ON_STOP -> Live.appVisible.value = false
@@ -262,7 +268,7 @@ private fun Root() {
         runCatching { withContext(Dispatchers.IO) { Api.latest() } }
             .onSuccess { m ->
                 manifest = m
-                if (Updater.updateAvailable(m)) App.downloadUpdate(ctx)
+                // Скачивание не дублируем: его ведёт UpdateWorker, UI только устанавливает готовое.
             }
             .onFailure { Log.warn("ota", it.message ?: "check failed") }
     }
@@ -418,6 +424,19 @@ private fun Root() {
                                             updateMsg = "Разрешите установку из этого приложения"
                                             return@Button
                                         }
+                                        // Уже скачанный APK не качаем повторно: сразу установщик.
+                                        val file = Updater.cached(ctx, m)
+                                        if (file != null) {
+                                            Store.downloadedVersion = m.versionCode
+                                            downloaded = m.versionCode
+                                            runCatching { Updater.install(ctx, file) }
+                                                .onFailure { updateMsg = "Установщик не открылся: ${it.message}" }
+                                            return@Button
+                                        }
+                                        if (Updater.busy) {
+                                            updateMsg = "Обновление уже скачивается в фоне — подождите."
+                                            return@Button
+                                        }
                                         scope.launch {
                                             updateMsg = null
                                             downloading = true
@@ -430,9 +449,13 @@ private fun Root() {
                                             }.onSuccess {
                                                 Store.downloadedVersion = m.versionCode
                                                 downloaded = m.versionCode
-                                                Updater.install(ctx, it)
+                                                updateMsg = "Скачано. Нажмите «Установить»."
                                             }.onFailure {
-                                                updateMsg = "Ошибка: ${it.message}"
+                                                updateMsg = if (it.message?.contains("уже идёт") == true) {
+                                                    "Обновление уже скачивается в фоне — подождите."
+                                                } else {
+                                                    "Ошибка: ${it.message}"
+                                                }
                                                 Log.error("ota", "download failed", it)
                                             }
                                             downloading = false
@@ -606,6 +629,92 @@ private fun Settings(
         )
         HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Dark.surfaceVariant)
         Text("Фон и окно", fontWeight = FontWeight.Bold)
+        var bgOn by remember { mutableStateOf(Store.bgEnabled) }
+        var bgRunning by remember { mutableStateOf(KefaService.isRunning) }
+        var bgLast by remember { mutableStateOf(Store.bgLastAt) }
+        var bgBattery by remember { mutableStateOf(batteryExempt(ctx)) }
+        var bgNotif by remember { mutableStateOf(notificationsGranted(ctx)) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                bgRunning = KefaService.isRunning
+                bgLast = Store.bgLastAt
+                delay(3_000)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Фоновая работа", fontSize = 14.sp)
+                Text(
+                    bgStatus(bgOn, bgRunning, bgLast),
+                    fontSize = 11.sp,
+                    color = if (bgOn && bgRunning) Color(0xFF7ED99A) else Color(0xFFB8C0CC),
+                )
+            }
+            Switch(
+                checked = bgOn,
+                onCheckedChange = { on ->
+                    bgOn = on
+                    Store.bgEnabled = on
+                    if (on) {
+                        BgLoop.start(ctx)
+                        KefaService.start(ctx)
+                        Wake.schedule(ctx)
+                        App.schedule(ctx)
+                    } else {
+                        BgLoop.stop()
+                        KefaService.stop(ctx)
+                        Wake.cancel(ctx)
+                        runCatching { WorkManager.getInstance(ctx).cancelUniqueWork("kefa-sync") }
+                    }
+                },
+            )
+        }
+        Text(
+            "Свайп из недавних фон не закрывает. Если система остановит — приложение попробует поднять его само.",
+            fontSize = 11.sp,
+            color = Color(0xFF8A93A0),
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Батарея", fontSize = 13.sp)
+                Text(
+                    if (bgBattery) "без ограничений" else "ограничена — система может остановить фон",
+                    fontSize = 11.sp,
+                    color = if (bgBattery) Color(0xFF7ED99A) else Color(0xFFFFB74D),
+                )
+            }
+            TextButton(onClick = { requestBatteryExempt(ctx) }) {
+                Text(if (bgBattery) "Настройки" else "Разрешить")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Уведомления", fontSize = 13.sp)
+                Text(
+                    if (bgNotif) "разрешены" else "запрещены — статус фона не виден",
+                    fontSize = 11.sp,
+                    color = if (bgNotif) Color(0xFF7ED99A) else Color(0xFFFFB74D),
+                )
+            }
+            TextButton(onClick = { openNotificationSettings(ctx) }) {
+                Text(if (bgNotif) "Настройки" else "Разрешить")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Автозапуск", fontSize = 13.sp)
+                Text(vendorHint(), fontSize = 11.sp, color = Color(0xFF8A93A0))
+            }
+            TextButton(onClick = { if (!openAutostart(ctx)) openAppDetails(ctx) }) { Text("Открыть") }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Dark.surfaceVariant)
         var overlayOn by remember { mutableStateOf(Store.overlayEnabled) }
         var overlayReady by remember { mutableStateOf(KefaOverlayService.enabled(ctx)) }
         var batteryOk by remember { mutableStateOf(batteryExempt(ctx)) }
@@ -627,6 +736,8 @@ private fun Settings(
                 if (e == Lifecycle.Event.ON_RESUME) {
                     overlayReady = KefaOverlayService.enabled(ctx)
                     batteryOk = batteryExempt(ctx)
+                    bgBattery = batteryExempt(ctx)
+                    bgNotif = notificationsGranted(ctx)
                 }
             }
             settingsLifecycle.addObserver(obs)
