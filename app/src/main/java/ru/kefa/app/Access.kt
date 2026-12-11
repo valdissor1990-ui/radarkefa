@@ -17,6 +17,17 @@ object Access {
 
     fun enabled(ctx: Context): Boolean = KefaOverlayService.enabled(ctx)
 
+    /** Список настроек врёт после падения службы: он остаётся «включённым», но не работает. */
+    fun connected(): Boolean = KefaOverlayService.isConnected
+
+    /**
+     * Поднимает только упавшую службу. Выключенную пользователем в системе не трогает:
+     * иначе приложение включало бы её против воли.
+     */
+    fun ensure(ctx: Context) {
+        if (!connected() && enabled(ctx)) enable(ctx)
+    }
+
     fun canWrite(ctx: Context): Boolean =
         ctx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
@@ -32,7 +43,7 @@ object Access {
             .orEmpty().split(':').filter { it.isNotBlank() }.toMutableSet()
         if (on) {
             // MIUI не поднимает сервис, помеченный «упавшим»: помогает только убрать и вернуть запись.
-            if (flat in list && !enabled(ctx)) {
+            if (flat in list && !connected()) {
                 Settings.Secure.putString(
                     resolver,
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,

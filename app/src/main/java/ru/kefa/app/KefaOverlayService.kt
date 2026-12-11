@@ -1,7 +1,6 @@
 package ru.kefa.app
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -49,7 +48,10 @@ class KefaOverlayService : AccessibilityService() {
         current = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         Live.overlay.value = Store.overlayEnabled
+        // Первое окно нельзя добавлять сразу: на части прошивок служба ещё не готова и
+        // addView падает с "token null is not valid".
         scope.launch {
+            delay(1_000)
             combine(Live.overlay, Live.local, Live.location, Live.overlayTariffs) { _, _, _, _ -> }
                 .collect { render() }
         }
@@ -57,7 +59,7 @@ class KefaOverlayService : AccessibilityService() {
         // Заодно применяем изменённые размер, прозрачность и цвет без перезапуска.
         scope.launch {
             while (true) {
-                delay(5_000)
+                delay(2_000)
                 if (Live.overlay.value) {
                     if (view?.isAttachedToWindow == true) render() else {
                         view = null
@@ -223,9 +225,13 @@ class KefaOverlayService : AccessibilityService() {
         }
 
         /** Включён ли наш сервис в системных спецвозможностях. */
+        /** Реально ли служба подключена: после падения список настроек врёт. */
+        val isConnected: Boolean get() = current != null
+
+        /** Для интерфейса: служба может ещё подключаться после старта, это не ошибка. */
         fun enabled(ctx: Context): Boolean = runCatching {
             val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
-            am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+            am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
                 it.resolveInfo.serviceInfo.name == KefaOverlayService::class.java.name
             }
         }.getOrDefault(false)

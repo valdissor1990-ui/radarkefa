@@ -67,6 +67,9 @@ class KefaService : Service() {
         scope.launch {
             while (true) {
                 updateNotification()
+                // Служба могла умереть при обновлении APK. Настройки при этом считают её включённой,
+                // поэтому проверяем реальное подключение и перезапускаем.
+                if (Store.overlayEnabled) Access.ensure(this@KefaService)
                 delay(30_000)
             }
         }
@@ -134,7 +137,7 @@ class KefaService : Service() {
     /** Короткий ответ на вопрос «всё ли включено»: спецвозможности и батарея. */
     private fun statusNote(): String {
         val wantOverlay = Store.overlayEnabled
-        val overlay = KefaOverlayService.enabled(this)
+        val overlay = Access.connected()
         val battery = batteryExempt(this)
         return when {
             wantOverlay && !overlay && !battery ->

@@ -278,6 +278,8 @@ private fun Root() {
     // После холодного старта система подключает спецвозможность не мгновенно — перечитываем статусы.
     LaunchedEffect(Unit) {
         delay(2_500)
+        // Служба могла умереть при обновлении APK: в настройках она «включена», но не работает.
+        if (Store.overlayEnabled && !Access.connected()) Access.ensure(ctx)
         accessReady = Access.enabled(ctx)
         batteryOk = batteryExempt(ctx)
         notifOk = notificationsGranted(ctx)
@@ -732,7 +734,7 @@ private fun Settings(
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Dark.surfaceVariant)
         var overlayOn by remember { mutableStateOf(Store.overlayEnabled) }
-        var overlayReady by remember { mutableStateOf(KefaOverlayService.enabled(ctx)) }
+        var overlayReady by remember { mutableStateOf(Access.enabled(ctx)) }
         var batteryOk by remember { mutableStateOf(batteryExempt(ctx)) }
         var showEconom by remember { mutableStateOf(Store.overlayWants("econom")) }
         var showComfort by remember { mutableStateOf(Store.overlayWants("comfort")) }
@@ -750,7 +752,7 @@ private fun Settings(
         DisposableEffect(settingsLifecycle) {
             val obs = LifecycleEventObserver { _, e ->
                 if (e == Lifecycle.Event.ON_RESUME) {
-                    overlayReady = KefaOverlayService.enabled(ctx)
+                    overlayReady = Access.enabled(ctx)
                     batteryOk = batteryExempt(ctx)
                     bgBattery = batteryExempt(ctx)
                     bgNotif = notificationsGranted(ctx)
