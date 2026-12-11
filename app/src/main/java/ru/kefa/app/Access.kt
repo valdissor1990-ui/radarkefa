@@ -18,7 +18,7 @@ object Access {
     fun enabled(ctx: Context): Boolean = KefaOverlayService.enabled(ctx)
 
     /** Список настроек врёт после падения службы: он остаётся «включённым», но не работает. */
-    fun connected(): Boolean = KefaOverlayService.isConnected
+    fun connected(): Boolean = KefaOverlayService.isConnected && !KefaOverlayService.isBroken
 
     /**
      * Поднимает только упавшую службу. Выключенную пользователем в системе не трогает:

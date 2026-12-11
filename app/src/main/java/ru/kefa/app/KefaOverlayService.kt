@@ -38,6 +38,8 @@ class KefaOverlayService : AccessibilityService() {
     private var economValue: TextView? = null
     private var comfortValue: TextView? = null
     private var note: TextView? = null
+    /** Неудачные addView подряд: система может держать службу «живой», но без права на окно. */
+    private var addFailures = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -59,7 +61,7 @@ class KefaOverlayService : AccessibilityService() {
         // Заодно применяем изменённые размер, прозрачность и цвет без перезапуска.
         scope.launch {
             while (true) {
-                delay(2_000)
+                delay(if (addFailures >= 3) 15_000 else 2_000)
                 if (Live.overlay.value) {
                     if (view?.isAttachedToWindow == true) render() else {
                         view = null
@@ -111,7 +113,7 @@ class KefaOverlayService : AccessibilityService() {
         val time = shown.maxOfOrNull { it.atMs }?.takeIf { it > 0 }?.let {
             SimpleDateFormat("HH:mm", Locale.US).format(Date(it))
         }
-        val sector = Live.location.value?.let { Sectors.of(it.first, it.second)?.id }
+        val sector = Live.location.value?.let { Sectors.of(it.lat, it.lon)?.id }
         note?.text = when {
             !Store.localReady -> "нет входа в Яндекс"
             else -> listOfNotNull(sector, time).joinToString(" · ").ifBlank { "нет замера" }
@@ -201,10 +203,14 @@ class KefaOverlayService : AccessibilityService() {
         }
         runCatching { w.addView(card, params) }
             .onSuccess {
+                addFailures = 0
                 view = card
                 render()
             }
-            .onFailure { Log.warn("overlay", "add: ${it.message}") }
+            .onFailure {
+                addFailures++
+                Log.warn("overlay", "add: ${it.message}")
+            }
     }
 
     private fun hide() {
@@ -227,6 +233,9 @@ class KefaOverlayService : AccessibilityService() {
         /** Включён ли наш сервис в системных спецвозможностях. */
         /** Реально ли служба подключена: после падения список настроек врёт. */
         val isConnected: Boolean get() = current != null
+
+        /** Служба в памяти, но окно не создаётся: лечится только переподключением. */
+        val isBroken: Boolean get() = (current?.addFailures ?: 0) >= 3
 
         /** Для интерфейса: служба может ещё подключаться после старта, это не ошибка. */
         fun enabled(ctx: Context): Boolean = runCatching {

@@ -157,7 +157,7 @@ fun MapScreen(
                 map.uiSettings.isAttributionEnabled = true
                 map.addOnCameraIdleListener {
                     val p = map.cameraPosition
-                    Log.info("map", "camera z=${"%.2f".format(p.zoom)} ${p.target?.latitude},${p.target?.longitude}")
+                    Log.info("map", "camera z=${"%.2f".format(p.zoom)}")
                 }
                 map.addOnMapClickListener { ll ->
                     selected = Sectors.of(ll.latitude, ll.longitude)?.id
@@ -226,7 +226,7 @@ fun MapScreen(
         val loc = myLoc ?: return@LaunchedEffect
         if (!styleReady || centered) return@LaunchedEffect
         centered = true
-        Log.info("map", "center ${loc.first},${loc.second}")
+        Log.info("map", "center me")
         map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loc.first, loc.second), 11.0), 800)
     }
 

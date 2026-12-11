@@ -148,6 +148,7 @@ private fun Root() {
     var sessionMsg by remember { mutableStateOf<String?>(null) }
     var serverUrl by remember { mutableStateOf(Store.baseUrl) }
     var myLoc by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var accuracyM by remember { mutableStateOf<Float?>(null) }
     var ownSector by remember { mutableStateOf<String?>(null) }
     var localReadings by remember { mutableStateOf<Map<String, Reading>>(emptyMap()) }
     var autoMsg by remember { mutableStateOf<String?>(null) }
@@ -172,7 +173,13 @@ private fun Root() {
         error = null
         try {
             withContext(Dispatchers.IO) {
-                val s = Sync.once(myLoc?.first, myLoc?.second)
+                val fix = Live.location.value
+                // Неточную точку диспетчеру не отправляем: лучше без маркера, чем в чужом районе.
+                val precise = fix == null || fix.accuracyM <= Loc.MAX_M
+                val s = Sync.once(
+                    if (precise) fix?.lat else null,
+                    if (precise) fix?.lon else null,
+                )
                 snapshot = s
                 Log.info("ui", "snapshot cells=${s.cells.size} drivers=${s.drivers.size} stale=${s.stale}")
             }
@@ -186,17 +193,23 @@ private fun Root() {
 
     suspend fun locateAndReport() {
         if (!Loc.hasPermission(ctx)) return
-        val loc = withContext(Dispatchers.IO) { Loc.current(ctx) } ?: run {
+        val fix = withContext(Dispatchers.IO) { runCatching { Loc.best(ctx) }.getOrNull() } ?: run {
             autoMsg = "Нет координат: включите геолокацию"
             return
         }
-        myLoc = loc
-        Live.location.value = loc
-        ownSector = Sectors.of(loc.first, loc.second)?.id
-        Log.info("loc", "fix ${loc.first},${loc.second} sector=$ownSector")
+        myLoc = fix.lat to fix.lon
+        accuracyM = fix.accuracyM
+        Live.location.value = fix
+        ownSector = if (fix.accuracyM <= Loc.MAX_M) Sectors.of(fix.lat, fix.lon)?.id else null
+        // Координаты в лог не пишем: точности и сектора достаточно для диагностики.
+        Log.info("loc", "fix ±${fix.accuracyM.toInt()} м ${fix.provider} sector=$ownSector")
+        if (fix.accuracyM > Loc.MAX_M) {
+            autoMsg = null
+            return
+        }
         autoMsg = null
         val m = withContext(Dispatchers.IO) {
-            runCatching { LocalHub.measureHere(loc.first, loc.second) }
+            runCatching { LocalHub.measureHere(fix.lat, fix.lon) }
                 .onFailure { Log.warn("auto", "локальный замер: ${it.message}") }
                 .getOrNull()
         }
@@ -245,7 +258,8 @@ private fun Root() {
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     Live.appVisible.value = true
-                    accessReady = Access.enabled(ctx)
+                    // enabled() не мигает, пока служба подключается; isBroken — уже реальный сбой окна.
+                    accessReady = Access.enabled(ctx) && !KefaOverlayService.isBroken
                     batteryOk = batteryExempt(ctx)
                     notifOk = notificationsGranted(ctx)
                     hasLoc = Loc.hasPermission(ctx)
@@ -278,9 +292,12 @@ private fun Root() {
     // После холодного старта система подключает спецвозможность не мгновенно — перечитываем статусы.
     LaunchedEffect(Unit) {
         delay(2_500)
-        // Служба могла умереть при обновлении APK: в настройках она «включена», но не работает.
-        if (Store.overlayEnabled && !Access.connected()) Access.ensure(ctx)
-        accessReady = Access.enabled(ctx)
+        // Служба могла умереть при обновлении APK: в настройках она «включена», но окно не создаётся.
+        if (Store.overlayEnabled && !Access.connected()) {
+            Access.ensure(ctx)
+            delay(1_500)
+        }
+        accessReady = !Store.overlayEnabled || Access.connected()
         batteryOk = batteryExempt(ctx)
         notifOk = notificationsGranted(ctx)
         hasLoc = Loc.hasPermission(ctx)
@@ -363,6 +380,19 @@ private fun Root() {
                         )
                     }
                 }
+                accuracyM?.let { a ->
+                    val color = when {
+                        a <= Loc.TARGET_M -> Color(0xFF7ED99A)
+                        a <= Loc.MAX_M -> Color(0xFFFFB74D)
+                        else -> Color(0xFFFF6B6B)
+                    }
+                    val text = when {
+                        a <= Loc.TARGET_M -> "GPS: ±${a.toInt()} м"
+                        a <= Loc.MAX_M -> "GPS: ±${a.toInt()} м — ниже цели 50 м"
+                        else -> "Слабый GPS: ±${a.toInt()} м — замер пропущен"
+                    }
+                    Text(text, color = color, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 // Верхняя панель не скроллится: любые длинные строки обрезаем, иначе она перекроет вкладки.
                 error?.let { if (!hasLocal) Text(it, color = Color(0xFFFF6B6B), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 if (hasLocal && error != null) {
@@ -373,19 +403,29 @@ private fun Root() {
                     !hasLoc -> "Включите геолокацию" to {
                         permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                     }
+                    !Loc.hasFinePermission(ctx) -> "Разрешите точную геолокацию — иначе 50 м недостижимы" to {
+                        openAppDetails(ctx)
+                    }
                     !notifOk -> "Разрешите уведомления" to { askNotifications() }
                     !localReady -> "Войдите в Яндекс — без входа замеры не идут" to {
                         if (BuildConfig.WEBVIEW_LOGIN) {
                             loginLauncher.launch(Intent(ctx, LoginActivity::class.java))
                         } else tab = 2
                     }
-                    Store.overlayEnabled && !accessReady ->
-                        (if (Access.canWrite(ctx)) "Спецвозможность выключена — нажмите, чтобы включить"
-                        else "Включите спецвозможность") to {
+                    Store.overlayEnabled && !accessReady -> {
+                        val on = Access.enabled(ctx)
+                        val msg = when {
+                            !on && Access.canWrite(ctx) -> "Спецвозможность выключена — нажмите, чтобы включить"
+                            !on -> "Включите спецвозможность"
+                            Access.canWrite(ctx) -> "Спецвозможность зависла — нажмите, чтобы перезапустить"
+                            else -> "Выключите и включите спецвозможность заново"
+                        }
+                        msg to {
                             if (Access.canWrite(ctx) && Access.enable(ctx)) {
-                                scope.launch { delay(1500); accessReady = Access.enabled(ctx) }
+                                scope.launch { delay(2000); accessReady = Access.connected() }
                             } else Access.open(ctx)
                         }
+                    }
                     !batteryOk -> "Снимите ограничения батареи" to { requestBatteryExempt(ctx) }
                     else -> null
                 }

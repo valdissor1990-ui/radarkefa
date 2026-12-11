@@ -44,16 +44,17 @@ object Store {
         get() {
             memKey?.let { return it }
             val raw = p.getString("deviceKey", null) ?: return null
-            Crypto.open(raw)?.let { return it }
-            // Старые установки: ключ лежал открытым текстом (64 hex). Шифруем один раз.
-            if (raw.length == 64 && raw.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
-                runCatching { Crypto.seal(raw) }.getOrNull()?.let { p.edit().putString("deviceKey", it).apply() }
-                return raw
+            val plain = Crypto.open(raw)
+            val key = plain ?: raw
+            // Битый ключ валит HMAC и цикл синхронизации: считаем отсутствующим, зарегистрируемся заново.
+            if (!isDeviceKey(key)) return null
+            if (plain == null) {
+                runCatching { Crypto.seal(key) }.getOrNull()?.let { p.edit().putString("deviceKey", it).apply() }
             }
-            return null
+            return key
         }
         set(v) {
-            if (v == null) return
+            if (v == null || !isDeviceKey(v)) return
             memKey = v
             runCatching { Crypto.seal(v) }.getOrNull()?.let { p.edit().putString("deviceKey", it).apply() }
         }
@@ -342,3 +343,8 @@ object Store {
         p.edit().remove("deviceId").remove("deviceKey").remove("lastNonce").apply()
     }
 }
+
+/** Ключ подписи устройства: ровно 64 hex-символа. */
+internal fun isDeviceKey(v: String): Boolean =
+    v.length == 64 && v.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+

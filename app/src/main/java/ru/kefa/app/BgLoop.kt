@@ -64,11 +64,21 @@ object BgLoop {
         if (!Store.localReady || !Store.bgEnabled || Store.quit) return
         val pm = ctx.getSystemService(PowerManager::class.java)
         val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kefa:measure")
-        runCatching { lock.acquire(30_000) }
+        runCatching { lock.acquire(90_000) }
         try {
-            val loc = Loc.current(ctx) ?: return
-            Live.location.value = loc
-            val m = runCatching { LocalHub.measureHere(loc.first, loc.second) }
+            val fix = runCatching {
+                Loc.best(
+                    ctx,
+                    timeoutMs = 12_000,
+                    allowUpdates = KefaService.isRunning || Live.appVisible.value,
+                )
+            }.getOrNull() ?: return
+            Live.location.value = fix
+            if (fix.accuracyM > Loc.MAX_M) {
+                Log.warn("bg", "низкая точность ±${fix.accuracyM.toInt()} м — замер пропущен")
+                return
+            }
+            val m = runCatching { LocalHub.measureHere(fix.lat, fix.lon) }
                 .onFailure { Log.warn("bg", "локальный замер: ${it.message}") }
                 .getOrNull() ?: return
             Store.bgLastAt = System.currentTimeMillis()
@@ -89,8 +99,10 @@ object BgLoop {
 
     private suspend fun syncOnce() {
         runCatching {
-            val loc = Live.location.value
-            Sync.once(loc?.first, loc?.second)
+            val fix = Live.location.value
+            // Неточную точку диспетчеру не отправляем: лучше без маркера, чем в чужом районе.
+            val precise = fix == null || fix.accuracyM <= Loc.MAX_M
+            Sync.once(if (precise) fix?.lat else null, if (precise) fix?.lon else null)
         }.onFailure {
             Live.error.value = it.message
             Log.error("bg", "refresh failed", it)

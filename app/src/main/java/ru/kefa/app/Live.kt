@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object Live {
     val appVisible = MutableStateFlow(false)
     val local = MutableStateFlow<Map<String, Reading>>(emptyMap())
-    val location = MutableStateFlow<Pair<Double, Double>?>(null)
+    val location = MutableStateFlow<LocFix?>(null)
     val error = MutableStateFlow<String?>(null)
     val tariff = MutableStateFlow("econom")
     val overlay = MutableStateFlow(false)
